@@ -1,0 +1,49 @@
+{
+  "name": "@ccb/source",
+  "version": "0.0.0",
+  "license": "MIT",
+  "scripts": {
+    "prepare": "husky",
+    "commit": "cz"
+  },
+  "private": true,
+  "dependencies": {},
+  "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
+    "@commitlint/config-nx-scopes": "^21.3.0",
+    "@commitlint/cz-commitlint": "^21.3.0",
+    "@commitlint/types": "^21.3.0",
+    "@eslint/js": "^10.0.0",
+    "@nx/eslint": "24.1.1",
+    "@nx/eslint-plugin": "24.1.1",
+    "@nx/js": "24.1.1",
+    "@nx/vitest": "24.1.1",
+    "@swc/helpers": "~0.5.18",
+    "@types/node": "^22.0.0",
+    "@vitest/coverage-v8": "~5.0.1",
+    "commitizen": "^4.3.2",
+    "eslint": "^10.0.0",
+    "eslint-config-prettier": "^10.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
+    "nx": "24.1.1",
+    "prettier": "~3.6.2",
+    "tslib": "^2.3.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.58.0",
+    "vite": "^8.0.0",
+    "vitest": "~5.0.1"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "lint-staged": {
+    "*.{js,ts,jsx,tsx,json,md,html,css,scss}": [
+      "npx prettier --write"
+    ]
+  },
+  "config": {
+    "commitizen": {
+      "path": "@commitlint/cz-commitlint"
+    }
+  }
+}
