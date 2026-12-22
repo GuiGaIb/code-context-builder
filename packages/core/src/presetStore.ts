@@ -712,6 +712,12 @@ export function parsePresetSnapshot(
       snapshot.scrubReplacements = normalized;
     }
   }
+  if (
+    typeof value.ownerFolderKey === 'string' &&
+    value.ownerFolderKey.trim() !== ''
+  ) {
+    snapshot.ownerFolderKey = value.ownerFolderKey.trim();
+  }
   if (value.documentPreamble === undefined) {
     return snapshot;
   }

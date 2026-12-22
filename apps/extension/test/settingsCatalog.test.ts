@@ -24,6 +24,9 @@ interface PackageJsonShape {
         }
       >;
     };
+    menus?: {
+      'view/title'?: { command: string; when?: string; group?: string }[];
+    };
   };
 }
 
@@ -76,7 +79,35 @@ describe('SETTINGS_CATALOG parity with package.json', () => {
     }
   });
 
-  it('bumps extension version to 0.5.1', () => {
-    expect(pkg.version).toBe('0.5.1');
+  it('registers a single Settings button on each Sidebar view title', () => {
+    const menus = pkg.contributes.menus?.['view/title'] ?? [];
+    const keys = menus.map(
+      (entry) => `${entry.command}|${entry.when ?? ''}|${entry.group ?? ''}`,
+    );
+    expect(new Set(keys).size).toBe(keys.length);
+
+    const commandWhen = menus.map(
+      (entry) => `${entry.command}|${entry.when ?? ''}`,
+    );
+    expect(new Set(commandWhen).size).toBe(commandWhen.length);
+
+    const settings = menus.filter(
+      (entry) => entry.command === 'codeContextBuilder.openSettings',
+    );
+    expect(
+      settings.filter(
+        (entry) => entry.when === 'view == codeContextBuilder.activeView',
+      ),
+    ).toHaveLength(1);
+    expect(
+      settings.filter(
+        (entry) => entry.when === 'view == codeContextBuilder.presetsView',
+      ),
+    ).toHaveLength(1);
+    expect(settings).toHaveLength(2);
+  });
+
+  it('bumps extension version to 0.5.2', () => {
+    expect(pkg.version).toBe('0.5.2');
   });
 });

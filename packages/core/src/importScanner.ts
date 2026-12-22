@@ -61,8 +61,11 @@ interface SpecifierHit extends ExtractedSpecifier {
  * Comment-safe module specifiers from static import/export, dynamic `import()`, and `require()`.
  * Positions point at the first character inside the quotes. Commented-out imports are ignored.
  */
-export function extractModuleSpecifiers(text: string): ExtractedSpecifier[] {
-  return collectSpecifierHits(text)
+export function extractModuleSpecifiers(
+  text: string,
+  options?: { allowHashComments?: boolean },
+): ExtractedSpecifier[] {
+  return collectSpecifierHits(text, options?.allowHashComments === true)
     .sort(
       (left, right) =>
         left.line - right.line || left.character - right.character,
@@ -136,7 +139,7 @@ export function scanImports(
     }
   };
 
-  const hits = collectSpecifierHits(text);
+  const hits = collectSpecifierHits(text, normalizedSource.endsWith('.py'));
   const groups: SpecifierKind[] = ['side-effect', 'from', 'dynamic', 'require'];
   for (const kind of groups) {
     for (const hit of hits) {
@@ -289,11 +292,14 @@ export function mergeRelatedCandidates(
   });
 }
 
-function collectSpecifierHits(text: string): SpecifierHit[] {
+function collectSpecifierHits(
+  text: string,
+  allowHashComments = false,
+): SpecifierHit[] {
   if (text === '') {
     return [];
   }
-  const masked = maskComments(text);
+  const masked = maskComments(text, allowHashComments);
   const starts = lineStarts(masked);
   const hits: SpecifierHit[] = [];
   const seen = new Set<string>();
@@ -359,7 +365,7 @@ const REGEX_PREFIX_KEYWORDS = new Set([
 
 type TokenKind = 'none' | 'term' | 'op';
 
-function maskComments(text: string): string {
+function maskComments(text: string, allowHashComments = false): string {
   if (!text.includes('//') && !text.includes('/*') && !text.includes('#')) {
     return text;
   }
@@ -423,7 +429,11 @@ function maskComments(text: string): string {
         continue;
       }
     }
-    if (ch === '#' && isHashComment(chars, index)) {
+    if (
+      ch === '#' &&
+      ((index === 0 && next === '!') ||
+        (allowHashComments && isHashComment(chars, index)))
+    ) {
       while (index < limit && chars[index] !== '\n') {
         chars[index] = ' ';
         index += 1;

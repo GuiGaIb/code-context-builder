@@ -327,14 +327,20 @@ export function AppHeader(props: AppHeaderProps) {
                 <DropdownMenuLabel>Shared (*.ctx.yaml)</DropdownMenuLabel>
                 {sharedPresets.map((preset) => (
                   <DropdownMenuItem
-                    key={preset.filePath ?? `shared:${preset.name}`}
+                    key={`${preset.ownerFolderKey ?? ''}:${preset.filePath ?? `shared:${preset.name}`}`}
                     onSelect={() => props.onApplyPreset(preset)}
                   >
                     <span>{preset.name}</span>
                     {duplicateSharedNames.has(preset.name) &&
                     preset.filePath !== undefined ? (
                       <span className="preset-path-hint">
-                        {parentDirectory(preset.filePath)}
+                        {preset.ownerAlias !== undefined
+                          ? `${preset.ownerAlias}/${parentDirectory(preset.filePath)}`
+                          : parentDirectory(preset.filePath)}
+                      </span>
+                    ) : preset.ownerAlias !== undefined ? (
+                      <span className="preset-path-hint">
+                        {preset.ownerAlias}
                       </span>
                     ) : null}
                     {preset.mode === 'split' ? (

@@ -264,6 +264,25 @@ describe('extractModuleSpecifiers', () => {
       ],
     );
   });
+
+  it('keeps JS/TS imports on ES2022 private field lines after a shebang', () => {
+    const text = [
+      '#! /usr/bin/env node',
+      'class Loader {',
+      "  #load = () => import('./lazy');",
+      "  #req = require('./dep');",
+      '}',
+    ].join('\n');
+    expect(extractModuleSpecifiers(text).map((spec) => spec.specifier)).toEqual(
+      ['./lazy', './dep'],
+    );
+    const tree = treeFromFiles(['src/loader.ts', 'src/lazy.ts', 'src/dep.ts']);
+    expect(
+      scanImports(tree, 'src/loader.ts', text).map(
+        (hit) => hit.workspaceRelPath,
+      ),
+    ).toEqual(['src/lazy.ts', 'src/dep.ts']);
+  });
 });
 
 describe('scanImports aliases', () => {

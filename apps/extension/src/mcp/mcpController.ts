@@ -348,6 +348,11 @@ class ExtensionMcpHost implements McpToolHost {
   }
 
   presetsChanged(name: string, presets: ContextPreset[]): void {
+    if (name === MULTI_ROOT_SCOPE_ID) {
+      ContextBuilderPanel.unifiedPresetsChanged();
+      emitPresetsChanged();
+      return;
+    }
     const folder = findFolder(name);
     if (folder !== undefined) {
       ContextBuilderPanel.presetsChanged(folder, presets);
@@ -414,7 +419,7 @@ class ExtensionMcpHost implements McpToolHost {
   ): Promise<McpCrystallizeResult> {
     const folder =
       name === MULTI_ROOT_SCOPE_ID
-        ? await this.folderForUnifiedSnapshot()
+        ? await this.folderForUnifiedSnapshot(input)
         : findFolder(name);
     if (folder === undefined) {
       throw new Error(
@@ -479,14 +484,24 @@ class ExtensionMcpHost implements McpToolHost {
     );
   }
 
-  private async folderForUnifiedSnapshot(): Promise<
-    vscode.WorkspaceFolder | undefined
-  > {
+  private async folderForUnifiedSnapshot(
+    input: McpCrystallizeInput,
+  ): Promise<vscode.WorkspaceFolder | undefined> {
     const folders = vscode.workspace.workspaceFolders ?? [];
     const mounted = mountWorkspaceFolders(folders);
+    if (input.ownerFolderKey !== undefined && input.ownerFolderKey !== '') {
+      const owned = mounted.find(
+        (root) => root.folderKey === input.ownerFolderKey,
+      );
+      if (owned !== undefined) {
+        return owned.folder;
+      }
+    }
     const session = getBuilderSession(MULTI_ROOT_SESSION_KEY);
     const paths =
-      session?.snapshot.files.map((file) => file.workspaceRelPath) ?? [];
+      input.sourcePaths ??
+      session?.snapshot.files.map((file) => file.workspaceRelPath) ??
+      [];
     return resolveSnapshotHostFolder(
       mounted,
       paths,

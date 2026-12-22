@@ -5,6 +5,17 @@ const eslintConfig = [
   {
     ignores: ['**/out-tsc'],
   },
+  {
+    files: ['src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['vscode'],
+        },
+      ],
+    },
+  },
 ];
 
 export default eslintConfig;
