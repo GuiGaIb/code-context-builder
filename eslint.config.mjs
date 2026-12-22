@@ -55,7 +55,10 @@ const eslintConfig = [
     },
   },
   {
-    files: ['packages/core/src/**/*.ts', 'apps/webview-ui/src/**/*.{ts,tsx}'],
+    files: [
+      '**/packages/core/src/**/*.ts',
+      '**/apps/webview-ui/src/**/*.{ts,tsx}',
+    ],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -69,13 +72,13 @@ const eslintConfig = [
             'os',
             'child_process',
           ],
-          patterns: ['node:*'],
+          patterns: ['node:*', 'fs/*', 'path/*'],
         },
       ],
     },
   },
   {
-    files: ['packages/node-core/src/**/*.ts'],
+    files: ['**/packages/node-core/src/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

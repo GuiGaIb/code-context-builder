@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2
+
+### Bug Fixes & Hardening
+
+- **Nx lint, build, and packaging.** ESLint `no-restricted-imports` globs now match every subproject, so `pnpm lint` enforces the core, webview, and node-core environment boundaries. Library `tsc -b` builds emit declarations only, which removes a parallel write race on `tsconfig.lib.tsbuildinfo`. VSIX packaging invokes `@vscode/vsce` through Node so Windows `pnpm.cmd` shims are not required.
+- **One Sidebar Settings button.** Each **Active Context** and **Presets & Snapshots** view title keeps a single **Manage Settings** gear.
+- **Multi-root MCP preset sync and snapshot routing.** Saving a unified preset through MCP refreshes the open **All Workspaces** panel. Crystallizing a preset writes into the preset's owning folder, or infers the folder from the preset's file paths, instead of following the current UI selection.
+- **Same-path presets across roots.** Unified preset menus key and label `*.ctx.yaml` files by owning folder. Updating a shared preset keeps the applied `ownerFolderKey`, so two folders can share a relative preset path without overwriting the wrong file. Clipboard egress from the unified panel records **All Workspaces (N)**.
+- **JS/TS `#private` import scanning.** Private class fields such as `#load = () => import('./lazy')` are no longer treated as Python `#` comments. Split `get_preset_context` returns the Split Context Index before the part bodies, matching `get_active_context`.
+- MCP `initialize` and `vscode.lm` registration advertise server version `0.5.2`.
+
 ## 0.5.1
 
 ### Bug Fixes & Hardening

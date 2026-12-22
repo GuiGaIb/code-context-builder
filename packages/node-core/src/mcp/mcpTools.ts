@@ -94,6 +94,10 @@ export type McpCrystallizeInput =
       scrubber?: CompiledScrubber;
       /** Secret matches already applied to `content`. Omitted counts as zero. */
       redactedMatchCount?: number;
+      /** Runtime folder owner when crystallizing a single-folder preset from unified mode. */
+      ownerFolderKey?: string;
+      /** Composite file paths used to infer the target folder when ownerFolderKey is absent. */
+      sourcePaths?: readonly string[];
     }
   | {
       kind: 'split';
@@ -101,6 +105,8 @@ export type McpCrystallizeInput =
       presetName?: string;
       snapshotsDir?: string;
       scrubber?: CompiledScrubber;
+      ownerFolderKey?: string;
+      sourcePaths?: readonly string[];
     };
 
 export interface McpCrystallizeFile {
@@ -1186,21 +1192,27 @@ async function getPresetContext(
       );
     }
 
-    auditRead(
-      host,
-      resolved.workspace.name,
-      'mcp-preset',
-      format,
-      splitResult.parts.map((part) => part.markdown ?? '').join('\n\n'),
-      {
-        files: splitResult.totalFileCount,
-        bytes: splitResult.totalDocBytes,
-        estimatedTokens: splitResult.totalEstimatedTokens,
-        redactedMatchCount: splitResult.totalRedactedMatchCount,
-      },
-    );
+    const joined = [
+      ...(splitResult.indexContent !== undefined &&
+      splitResult.indexContent !== ''
+        ? [splitResult.indexContent]
+        : []),
+      ...splitResult.parts.map((part) => part.markdown ?? ''),
+    ]
+      .filter((text) => text !== '')
+      .join('\n\n');
+    auditRead(host, resolved.workspace.name, 'mcp-preset', format, joined, {
+      files: splitResult.totalFileCount,
+      bytes: splitResult.totalDocBytes,
+      estimatedTokens: splitResult.totalEstimatedTokens,
+      redactedMatchCount: splitResult.totalRedactedMatchCount,
+    });
     return {
       content: [
+        ...(splitResult.indexContent !== undefined &&
+        splitResult.indexContent !== ''
+          ? [{ type: 'text' as const, text: splitResult.indexContent }]
+          : []),
         ...splitResult.parts.map((part) => ({
           type: 'text' as const,
           text: part.markdown ?? '',
@@ -1720,6 +1732,23 @@ async function crystallizeContextSnapshot(
       picked.preset.outputFormat ??
       session.config.outputFormat;
 
+    const presetOwnerKey =
+      picked.preset.multiRoot === true
+        ? undefined
+        : picked.preset.ownerFolderKey;
+    const presetPaths =
+      picked.preset.mode === 'split'
+        ? (picked.preset.parts ?? []).flatMap((part) =>
+            part.files.map((file) => file.workspaceRelPath),
+          )
+        : picked.preset.files.map((file) => file.workspaceRelPath);
+    const presetRouting = {
+      ...(presetOwnerKey !== undefined
+        ? { ownerFolderKey: presetOwnerKey }
+        : {}),
+      sourcePaths: presetPaths,
+    };
+
     if (picked.preset.mode === 'split') {
       const splitResult = await session.bundleSavedSplitPreset(picked.preset, {
         outputFormat: format,
@@ -1737,6 +1766,7 @@ async function crystallizeContextSnapshot(
           presetName: picked.preset.name,
           snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
           ...crystallizeScrubField(session, picked.preset.scrubReplacements),
+          ...presetRouting,
         },
       );
       host.notify(
@@ -1769,6 +1799,7 @@ async function crystallizeContextSnapshot(
         snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
         redactedMatchCount: result.redactedMatchCount,
         ...crystallizeScrubField(session, picked.preset.scrubReplacements),
+        ...presetRouting,
       },
     );
     host.notify(`Crystallized snapshot for preset '${picked.preset.name}'.`);
@@ -1804,6 +1835,9 @@ async function crystallizeContextSnapshot(
         presetName: session.snapshot.activePresetName,
         snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
         ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
+        sourcePaths: session.snapshot.files.map(
+          (file) => file.workspaceRelPath,
+        ),
       },
     );
     host.notify(
@@ -1844,6 +1878,7 @@ async function crystallizeContextSnapshot(
     snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
     redactedMatchCount: active.redactedMatchCount,
     ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
+    sourcePaths: session.snapshot.files.map((file) => file.workspaceRelPath),
   });
   host.notify(
     `Crystallized active context snapshot (${crystallized.writtenFiles[0]?.path ?? 'snapshot'}).`,

@@ -69,6 +69,7 @@ const state: {
   snapshots: Map<string, string>;
   mutationAllowed: boolean;
   confirmations: { workspace: string; action: string }[];
+  lastCrystallizeInput: McpCrystallizeInput | undefined;
 } = {
   workspaces: [],
   active: undefined,
@@ -78,6 +79,7 @@ const state: {
   snapshots: new Map(),
   mutationAllowed: true,
   confirmations: [],
+  lastCrystallizeInput: undefined,
 };
 
 const host: McpToolHost = {
@@ -104,6 +106,7 @@ const host: McpToolHost = {
     _name: string,
     input: McpCrystallizeInput,
   ): Promise<McpCrystallizeResult> {
+    state.lastCrystallizeInput = input;
     const fixedDate = new Date('2026-11-27T12:00:00.000Z');
     const dir = input.snapshotsDir ?? DEFAULT_CONFIG.snapshots.directory;
     const metadata = {
@@ -231,6 +234,7 @@ beforeEach(() => {
   state.snapshots.clear();
   state.mutationAllowed = true;
   state.confirmations = [];
+  state.lastCrystallizeInput = undefined;
 });
 
 describe('mcp catalog', () => {
@@ -1651,10 +1655,47 @@ describe('split presets and crystallize_context_snapshot', () => {
       scope: 'shared',
     });
     expect(allParts.isError).toBe(false);
-    expect(allParts.texts).toHaveLength(3);
-    expect(allParts.texts[0]).toContain('export const schema = 1;');
-    expect(allParts.texts[1]).toContain('export const handler = 2;');
+    expect(allParts.texts).toHaveLength(4);
+    expect(allParts.texts[0]).toContain('Split Context Index');
+    expect(allParts.texts[1]).toContain('export const schema = 1;');
+    expect(allParts.texts[2]).toContain('export const handler = 2;');
     expect((allParts.json as { totalParts: number }).totalParts).toBe(2);
+  });
+
+  it('returns the split context index before part bodies from get_preset_context', async () => {
+    const harness = await openFolder('demo', {
+      'src/db.ts': 'export const schema = 1;\n',
+      'src/api.ts': 'export const handler = 2;\n',
+    });
+    use(harness);
+    const saved = await callTool('save_context_preset', {
+      name: 'Auth Split',
+      mode: 'split',
+      scope: 'shared',
+      parts: [
+        {
+          id: 'schemas',
+          title: 'Auth - Part 1: Schemas',
+          entries: [{ path: 'src/db.ts', mode: 'full' }],
+        },
+        {
+          id: 'handlers',
+          title: 'Auth - Part 2: Handlers',
+          entries: [{ path: 'src/api.ts', mode: 'full' }],
+        },
+      ],
+      openInUi: false,
+    });
+    expect(saved.isError).toBe(false);
+
+    const allParts = await callTool('get_preset_context', {
+      name: 'Auth Split',
+      scope: 'shared',
+    });
+    expect(allParts.isError).toBe(false);
+    expect(allParts.texts[0]).toContain('Split Context Index');
+    expect(allParts.texts[1]).toContain('export const schema = 1;');
+    expect(allParts.texts[2]).toContain('export const handler = 2;');
   });
 
   it('crystallizes active context and split presets, gated by allowPresetMutation', async () => {
@@ -1722,12 +1763,53 @@ describe('split presets and crystallize_context_snapshot', () => {
       'handlers',
     ]);
 
+    const standaloneSaved = await callTool('save_context_preset', {
+      name: 'Auth Standalone',
+      scope: 'shared',
+      entries: [{ path: 'src/db.ts', mode: 'full' }],
+      openInUi: false,
+    });
+    expect(standaloneSaved.isError).toBe(false);
+    const standaloneSnap = await callTool('crystallize_context_snapshot', {
+      source: 'preset',
+      presetName: 'Auth Standalone',
+      scope: 'shared',
+    });
+    expect(standaloneSnap.isError).toBe(false);
+    expect(state.lastCrystallizeInput?.sourcePaths).toEqual(['src/db.ts']);
+    const loadedStandalone = await harness.session.presetStore.load();
+    const standalonePreset = loadedStandalone.presets.find(
+      (preset) => preset.name === 'Auth Standalone',
+    );
+    if (standalonePreset?.multiRoot === true) {
+      expect(state.lastCrystallizeInput?.ownerFolderKey).toBeUndefined();
+    } else if (standalonePreset?.ownerFolderKey !== undefined) {
+      expect(state.lastCrystallizeInput?.ownerFolderKey).toBe(
+        standalonePreset.ownerFolderKey,
+      );
+    }
+
     const splitSnap = await callTool('crystallize_context_snapshot', {
       source: 'preset',
       presetName: 'Auth Split',
       scope: 'shared',
     });
     expect(splitSnap.isError).toBe(false);
+    expect(state.lastCrystallizeInput?.sourcePaths).toEqual([
+      'src/db.ts',
+      'src/api.ts',
+    ]);
+    const loadedSplit = await harness.session.presetStore.load();
+    const splitPreset = loadedSplit.presets.find(
+      (preset) => preset.name === 'Auth Split',
+    );
+    if (splitPreset?.multiRoot === true) {
+      expect(state.lastCrystallizeInput?.ownerFolderKey).toBeUndefined();
+    } else if (splitPreset?.ownerFolderKey !== undefined) {
+      expect(state.lastCrystallizeInput?.ownerFolderKey).toBe(
+        splitPreset.ownerFolderKey,
+      );
+    }
     const splitJson = splitSnap.json as { writtenFiles: { path: string }[] };
     expect(splitJson.writtenFiles.map((f) => f.path)).toEqual([
       '.code-context/snapshots/2026-11-27-auth-split/part-0-index.md',

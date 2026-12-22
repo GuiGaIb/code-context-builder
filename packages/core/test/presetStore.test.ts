@@ -152,6 +152,22 @@ describe('preset documents', () => {
     ).toBeUndefined();
   });
 
+  it('preserves a non-empty ownerFolderKey and ignores blank or non-string values', () => {
+    expect(
+      parsePresetSnapshot({
+        ...snapshot,
+        ownerFolderKey: ' file:///api ',
+      })?.ownerFolderKey,
+    ).toBe('file:///api');
+    expect(
+      parsePresetSnapshot({ ...snapshot, ownerFolderKey: '   ' })
+        ?.ownerFolderKey,
+    ).toBeUndefined();
+    expect(
+      parsePresetSnapshot({ ...snapshot, ownerFolderKey: 12 })?.ownerFolderKey,
+    ).toBeUndefined();
+  });
+
   it('keeps valid presets when a legacy shared file has invalid entries', () => {
     const read = readSharedPresetDocument(
       JSON.stringify([

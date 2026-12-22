@@ -363,6 +363,14 @@ export class ContextBuilderPanel {
     current.publishPresets(presets);
   }
 
+  /** Reload presets in the open unified multi-root panel. No-op when closed or single-root. */
+  static unifiedPresetsChanged(): void {
+    const current = this.current;
+    if (current?.isUnified()) {
+      void current.refreshPresets(true);
+    }
+  }
+
   static disposeCurrent(): void {
     this.current?.dispose();
   }
@@ -2615,10 +2623,19 @@ export class ContextBuilderPanel {
       }
     }
     const ownerFolderKey =
-      filePath === undefined
+      snapshot.ownerFolderKey ??
+      (filePath === undefined
         ? undefined
-        : this.presets.find((preset) => preset.filePath === filePath)
-            ?.ownerFolderKey;
+        : (this.presets.find(
+            (preset) =>
+              preset.scope === 'shared' &&
+              preset.filePath === filePath &&
+              preset.name === trimmed,
+          )?.ownerFolderKey ??
+          this.presets.find(
+            (preset) =>
+              preset.scope === 'shared' && preset.filePath === filePath,
+          )?.ownerFolderKey));
     const saved = await this.presetStore.save(
       scope,
       name,
@@ -2690,7 +2707,7 @@ export class ContextBuilderPanel {
   ): Promise<void> {
     await vscode.env.clipboard.writeText(markdown);
     recordEgress({
-      workspace: this.folder.name,
+      workspace: this.isUnified() ? this.session.folderName : this.folder.name,
       action: 'clipboard',
       format: this.session.snapshot.outputFormat ?? this.config.outputFormat,
       files: stats.fileCount,

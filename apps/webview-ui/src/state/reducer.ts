@@ -132,6 +132,8 @@ export interface BuilderState {
   activePresetScope?: PresetScope;
   /** Shared `*.ctx.yaml` path when the active preset name is not unique. */
   activePresetFilePath?: string;
+  /** Runtime owner of the applied shared preset in unified multi-root mode. */
+  activePresetOwnerFolderKey?: string;
   /** `null` clears a session format override. Omitted until a preset sets one. */
   outputFormat?: OutputFormat | null;
   /** Configure-tab card order. The generated document always stays in tree order. */
@@ -319,6 +321,7 @@ export function reducer(
         activePresetName: '',
         activePresetScope: undefined,
         activePresetFilePath: undefined,
+        activePresetOwnerFolderKey: undefined,
         gitDiffBaseRef: undefined,
         taskTemplateId: 'none',
         taskCustomText: '',
@@ -641,6 +644,7 @@ function applyInit(
           activePresetName: undefined,
           activePresetScope: undefined,
           activePresetFilePath: undefined,
+          activePresetOwnerFolderKey: undefined,
           gitDiffBaseRef: undefined,
           outputFormat: undefined,
           taskTemplateId: 'none' as const,
@@ -740,6 +744,7 @@ function applyPreset(state: BuilderState, preset: ContextPreset): BuilderState {
     activePresetScope: preset.scope,
     activePresetFilePath:
       preset.scope === 'shared' ? preset.filePath : undefined,
+    activePresetOwnerFolderKey: preset.ownerFolderKey,
     outputFormat: preset.outputFormat ?? null,
     gitDiffBaseRef: undefined,
   };
@@ -913,6 +918,10 @@ function applyCuratedSelection(
       ? {
           activePresetName:
             payload.activePresetName === null ? '' : payload.activePresetName,
+          ...(payload.activePresetName === null ||
+          payload.activePresetName === ''
+            ? { activePresetOwnerFolderKey: undefined }
+            : {}),
         }
       : {}),
     ...(payload.activePresetScope !== undefined
@@ -1686,7 +1695,9 @@ function presetsUpdated(
       (preset) =>
         preset.name === name &&
         preset.scope === scope &&
-        (filePath === undefined || preset.filePath === filePath),
+        (filePath === undefined || preset.filePath === filePath) &&
+        (state.activePresetOwnerFolderKey === undefined ||
+          preset.ownerFolderKey === state.activePresetOwnerFolderKey),
     );
   if (name !== '' && scope !== undefined && !stillThere) {
     return {
@@ -1695,6 +1706,7 @@ function presetsUpdated(
       activePresetName: '',
       activePresetScope: undefined,
       activePresetFilePath: undefined,
+      activePresetOwnerFolderKey: undefined,
     };
   }
   return { ...state, presets };

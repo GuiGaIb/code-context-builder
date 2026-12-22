@@ -153,15 +153,21 @@ export function App() {
         return false;
       }
       if (preset.scope === 'shared' && state.activePresetFilePath) {
-        return preset.filePath === state.activePresetFilePath;
+        if (preset.filePath !== state.activePresetFilePath) {
+          return false;
+        }
       }
-      return true;
+      return (
+        state.activePresetOwnerFolderKey === undefined ||
+        preset.ownerFolderKey === state.activePresetOwnerFolderKey
+      );
     });
   }, [
     state.presets,
     state.activePresetName,
     state.activePresetScope,
     state.activePresetFilePath,
+    state.activePresetOwnerFolderKey,
   ]);
   const presetDirty = useMemo(
     () =>
@@ -1016,7 +1022,12 @@ export function App() {
             api.updatePreset(
               name,
               scope,
-              currentSnapshot(),
+              {
+                ...currentSnapshot(),
+                ...(state.activePresetOwnerFolderKey !== undefined
+                  ? { ownerFolderKey: state.activePresetOwnerFolderKey }
+                  : {}),
+              },
               state.activePresetFilePath,
             );
           }}
@@ -1231,7 +1242,15 @@ export function App() {
                         api.updatePreset(
                           name,
                           scope,
-                          currentSnapshot(),
+                          {
+                            ...currentSnapshot(),
+                            ...(state.activePresetOwnerFolderKey !== undefined
+                              ? {
+                                  ownerFolderKey:
+                                    state.activePresetOwnerFolderKey,
+                                }
+                              : {}),
+                          },
                           state.activePresetFilePath,
                         );
                       }}
