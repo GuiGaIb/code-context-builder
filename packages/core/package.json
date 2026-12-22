@@ -1,17 +1,25 @@
 {
   "name": "@ccb/core",
-  "version": "0.0.1",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "import": "./src/index.ts",
-      "default": "./src/index.ts"
+      "@ccb/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
-    "./package.json": "./package.json"
+    "./*": {
+      "@ccb/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
   },
-  "dependencies": {}
+  "dependencies": {
+    "ignore": "^7.0.16",
+    "picomatch": "^4.0.7",
+    "yaml": "^2.9.1"
+  }
 }

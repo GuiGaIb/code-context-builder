@@ -1,0 +1,82 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  SETTINGS_CATALOG,
+  SETTINGS_CATALOG_BY_KEY,
+} from '@ccb/core/settingsCatalog';
+
+interface PackageJsonShape {
+  version: string;
+  capabilities?: {
+    untrustedWorkspaces?: {
+      restrictedConfigurations?: string[];
+    };
+  };
+  contributes: {
+    configuration: {
+      properties: Record<
+        string,
+        {
+          type?: string;
+          enum?: string[];
+          scope?: string;
+        }
+      >;
+    };
+  };
+}
+
+const packageJsonPath = fileURLToPath(
+  new URL('../package.json', import.meta.url),
+);
+
+describe('SETTINGS_CATALOG parity with package.json', () => {
+  const pkg = JSON.parse(
+    readFileSync(packageJsonPath, 'utf8'),
+  ) as PackageJsonShape;
+  const props = pkg.contributes.configuration.properties;
+  const restrictedList =
+    pkg.capabilities?.untrustedWorkspaces?.restrictedConfigurations ?? [];
+
+  it('covers every codeContextBuilder.* property in package.json with no extras or omissions', () => {
+    const pkgKeys = Object.keys(props)
+      .map((fullId) => fullId.replace(/^codeContextBuilder\./, ''))
+      .sort();
+    const catalogKeys = SETTINGS_CATALOG.map((entry) => entry.key).sort();
+
+    expect(catalogKeys).toEqual(pkgKeys);
+    expect(SETTINGS_CATALOG_BY_KEY.size).toBe(SETTINGS_CATALOG.length);
+  });
+
+  it('matches machine scope, untrusted-workspace restriction, and enum options for every setting', () => {
+    for (const entry of SETTINGS_CATALOG) {
+      expect(entry.fullId).toBe(`codeContextBuilder.${entry.key}`);
+      const pkgProp = props[entry.fullId];
+      expect(pkgProp, `Missing ${entry.fullId} in package.json`).toBeDefined();
+
+      expect(
+        entry.isMachineScoped,
+        `isMachineScoped mismatch for ${entry.fullId}`,
+      ).toBe(pkgProp?.scope === 'machine');
+      expect(
+        entry.isRestrictedInUntrusted,
+        `isRestrictedInUntrusted mismatch for ${entry.fullId}`,
+      ).toBe(restrictedList.includes(entry.fullId));
+
+      if (pkgProp?.enum !== undefined) {
+        expect(entry.control, `Expected enum control for ${entry.fullId}`).toBe(
+          'enum',
+        );
+        expect(
+          entry.enumOptions?.map((option) => option.value),
+          `enumOptions mismatch for ${entry.fullId}`,
+        ).toEqual(pkgProp.enum);
+      }
+    }
+  });
+
+  it('bumps extension version to 0.5.1', () => {
+    expect(pkg.version).toBe('0.5.1');
+  });
+});

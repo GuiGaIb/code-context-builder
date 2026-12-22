@@ -1,13 +1,35 @@
 {
   "name": "@ccb/source",
-  "version": "0.0.0",
+  "version": "0.5.1",
   "license": "MIT",
+  "private": true,
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "prepare": "husky",
-    "commit": "cz"
+    "commit": "cz",
+    "build": "nx run-many -t build",
+    "typecheck": "nx run-many -t typecheck",
+    "lint": "nx run-many -t lint",
+    "test": "nx run-many -t test-ci",
+    "test:watch": "vitest",
+    "package": "nx run extension:package"
   },
-  "private": true,
-  "dependencies": {},
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@radix-ui/react-collapsible": "^1.2.1",
+    "@radix-ui/react-dropdown-menu": "^2.2.1",
+    "@radix-ui/react-popover": "^1.3.1",
+    "@radix-ui/react-tabs": "^1.2.1",
+    "@radix-ui/react-tooltip": "^1.4.1",
+    "@vscode/codicons": "^0.0.36",
+    "ignore": "^7.0.16",
+    "picomatch": "^4.0.7",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
@@ -20,9 +42,15 @@
     "@nx/js": "24.1.1",
     "@nx/vitest": "24.1.1",
     "@swc/helpers": "~0.5.18",
-    "@types/node": "^22.0.0",
+    "@types/node": "^22.19.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/vscode": "~1.95.0",
+    "@vitejs/plugin-react": "^6.0.0",
     "@vitest/coverage-v8": "~5.0.1",
+    "@vscode/vsce": "^4.1.1",
     "commitizen": "^4.3.2",
+    "esbuild": "^0.28.0",
     "eslint": "^10.0.0",
     "eslint-config-prettier": "^10.0.0",
     "husky": "^9.1.7",
@@ -35,10 +63,9 @@
     "vite": "^8.0.0",
     "vitest": "~5.0.1"
   },
-  "packageManager": "pnpm@12.29.0",
   "lint-staged": {
     "*.{js,ts,jsx,tsx,json,md,html,css,scss}": [
-      "npx prettier --write"
+      "pnpm exec prettier --write"
     ]
   },
   "config": {

@@ -1,0 +1,441 @@
+import { describe, expect, it } from 'vitest';
+import { effectiveBytes } from '../src/fileInspector';
+import { matchSensitiveFile } from '../src/globResolver';
+import {
+  classifyTotalLimit,
+  fenceFor,
+  generateMarkdown,
+} from '../src/markdownGenerator';
+import { compileRedactor } from '../src/secretRedactor';
+import { estimateTokens } from '../src/tokenEstimator';
+import { toDisplayRelPath } from '../src/treeRenderer';
+import type { MarkdownDocument, SelectedFile } from '../src/types';
+import { renderXml } from '../src/xmlRenderer';
+
+function selected(
+  partial: Partial<SelectedFile> & Pick<SelectedFile, 'displayRelPath'>,
+): SelectedFile {
+  return {
+    workspaceRelPath: partial.workspaceRelPath ?? partial.displayRelPath,
+    displayRelPath: partial.displayRelPath,
+    mode: partial.mode ?? 'full',
+    content: partial.content ?? '',
+    languageId: partial.languageId ?? '',
+    ranges: partial.ranges,
+    description: partial.description,
+    prependedFileText: partial.prependedFileText,
+  };
+}
+
+function document(
+  files: SelectedFile[],
+  overrides: Partial<MarkdownDocument> = {},
+): MarkdownDocument {
+  return {
+    documentTitle: 'Code Context',
+    customRootRelToWorkspace: '',
+    treeStyle: 'unicode',
+    files,
+    ...overrides,
+  };
+}
+
+describe('fenceFor', () => {
+  it('grows the fence past the longest backtick run and keeps a bare fence at 3', () => {
+    expect(fenceFor('no ticks')).toEqual({ open: '```', close: '```' });
+    expect(fenceFor('```', 'ts')).toEqual({ open: '````ts', close: '````' });
+    const content = '```ts\ncode\n````\n';
+    expect(fenceFor(content, 'md')).toEqual({
+      open: '`````md',
+      close: '`````',
+    });
+  });
+});
+
+describe('generateMarkdown', () => {
+  it('renders a full-file document and omits the root line at the workspace root', () => {
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'src/index.ts',
+          content: 'export const n = 1;',
+          languageId: 'ts',
+        }),
+      ]),
+    );
+
+    expect(result.markdown).toBe(
+      [
+        '# Code Context',
+        '',
+        '## File Tree',
+        '',
+        '```',
+        'src/',
+        '└── index.ts',
+        '```',
+        '',
+        '## Files',
+        '',
+        '### `src/index.ts`',
+        '',
+        '```ts',
+        'export const n = 1;',
+        '```',
+        '',
+        '---',
+        '',
+        '',
+      ].join('\n'),
+    );
+    expect(result.markdown).not.toContain('Root dir');
+    expect(result.totalDocBytes).toBe(
+      Buffer.byteLength(result.markdown, 'utf8'),
+    );
+    expect(result.estimatedTokens).toBe(estimateTokens(result.markdown));
+  });
+
+  it('emits the custom root line and display paths, while globs still use the workspace path', () => {
+    expect(toDisplayRelPath('apps/api/src/index.ts', 'apps/api')).toBe(
+      'src/index.ts',
+    );
+    expect(
+      matchSensitiveFile('apps/api/.env.local', {
+        '**/.env.*': 'Sensitive environment configuration omitted.',
+      }),
+    ).toBe('Sensitive environment configuration omitted.');
+
+    const custom = generateMarkdown(
+      document(
+        [
+          selected({
+            workspaceRelPath: 'apps/api/src/index.ts',
+            displayRelPath: 'src/index.ts',
+            content: 'export {}\n',
+            languageId: 'ts',
+          }),
+        ],
+        { customRootRelToWorkspace: 'apps/api' },
+      ),
+    );
+    expect(custom.markdown).toContain(
+      '## File Tree\n\n**Root dir**: `apps/api`\n\n```',
+    );
+    expect(custom.markdown).toContain('### `src/index.ts`');
+
+    const atRoot = generateMarkdown(
+      document([
+        selected({
+          workspaceRelPath: 'apps/api/src/index.ts',
+          displayRelPath: 'apps/api/src/index.ts',
+          content: 'export {}\n',
+          languageId: 'ts',
+        }),
+      ]),
+    );
+    expect(atRoot.markdown).not.toContain('Root dir');
+    expect(atRoot.markdown).toContain('### `apps/api/src/index.ts`');
+  });
+
+  it('renders two range subsections separated by a rule, with file and range notes', () => {
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'src/app.ts',
+          mode: 'ranges',
+          content: 'a\nb\nc\nd\ne',
+          languageId: 'ts',
+          prependedFileText: 'File note',
+          ranges: [
+            { start: 1, end: 4, header: 'L1:4' },
+            { start: 5, end: 5, header: 'L15', prependedText: 'Range note' },
+          ],
+        }),
+      ]),
+    );
+
+    expect(result.markdown).toContain(
+      [
+        '### `src/app.ts`',
+        '',
+        'File note',
+        '',
+        '#### `L1:4`',
+        '',
+        '```ts',
+        'a',
+        'b',
+        'c',
+        'd',
+        '```',
+        '',
+        '---',
+        '',
+        '#### `L15`',
+        '',
+        'Range note',
+        '',
+        '```ts',
+        'e',
+        '```',
+        '',
+        '---',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('normalizes CRLF source to LF inside fences', () => {
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'notes.txt',
+          content: 'a\r\nb\r\n',
+          languageId: '',
+        }),
+      ]),
+    );
+    expect(result.markdown).not.toContain('\r');
+    expect(result.markdown).toContain('```\na\nb\n```');
+  });
+
+  it('wraps a file that contains a 4-backtick run in a 5-backtick fence', () => {
+    const content = '```ts\ncode\n````\n';
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'README.md',
+          content,
+          languageId: 'md',
+        }),
+      ]),
+    );
+    expect(result.markdown).toContain(`\`\`\`\`\`md\n${content}\`\`\`\`\``);
+  });
+
+  it('grows the tree fence when a filename contains backticks', () => {
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'has````name.md',
+          mode: 'description',
+          description: 'omitted',
+        }),
+      ]),
+    );
+    expect(result.markdown).toContain('`````\nhas````name.md\n`````');
+    expect(result.markdown).toContain('omitted');
+    expect(result.markdown).not.toContain('```md');
+  });
+
+  it('includes every checked mode in tree order and prints descriptions verbatim', () => {
+    const result = generateMarkdown(
+      document([
+        selected({ displayRelPath: 'z.ts', content: 'z', languageId: 'ts' }),
+        selected({
+          displayRelPath: 'src/b.ts',
+          mode: 'ranges',
+          content: 'a\nb',
+          languageId: 'ts',
+          ranges: [{ start: 1, end: 1, header: 'L1' }],
+        }),
+        selected({
+          displayRelPath: 'src/a.ts',
+          mode: 'description',
+          content: 'SECRET',
+          description: '_Binary file omitted_',
+        }),
+      ]),
+    );
+
+    const headingAt = (heading: string) => result.markdown.indexOf(heading);
+    expect(headingAt('### `src/a.ts`')).toBeLessThan(
+      headingAt('### `src/b.ts`'),
+    );
+    expect(headingAt('### `src/b.ts`')).toBeLessThan(headingAt('### `z.ts`'));
+    expect(result.markdown).toContain(
+      ['src/', '├── a.ts', '└── b.ts'].join('\n'),
+    );
+    expect(result.markdown).toContain('_Binary file omitted_');
+    expect(result.markdown).not.toContain('SECRET');
+    expect(result.markdown).toContain('#### `L1`');
+  });
+
+  it('excludes prepended notes from per-file bytes and includes them in the document total', () => {
+    const content = 'abc';
+    const note = 'café note';
+    const base = generateMarkdown(
+      document([
+        selected({ displayRelPath: 'a.txt', content, languageId: 'txt' }),
+      ]),
+    );
+    const withNote = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'a.txt',
+          content,
+          languageId: 'txt',
+          prependedFileText: note,
+        }),
+      ]),
+    );
+
+    expect(effectiveBytes({ mode: 'full', content })).toBe(3);
+    expect(effectiveBytes({ mode: 'full', content, description: note })).toBe(
+      3,
+    );
+    expect(withNote.totalDocBytes).toBeGreaterThan(base.totalDocBytes);
+    expect(withNote.estimatedTokens).toBeGreaterThan(base.estimatedTokens);
+    expect(withNote.markdown).toContain(note);
+    expect(withNote.totalDocBytes).toBe(
+      Buffer.byteLength(withNote.markdown, 'utf8'),
+    );
+    expect(withNote.totalDocBytes).toBe(withNote.markdown.length + 1);
+    expect(classifyTotalLimit(withNote.totalDocBytes, 0, 0)).toBe('hard');
+    expect(classifyTotalLimit(withNote.totalDocBytes, 0, 2048)).toBe('soft');
+    expect(classifyTotalLimit(withNote.totalDocBytes, 2048, 4096)).toBe('ok');
+  });
+
+  it('renders a trimmed preamble between the title and the file tree and counts its bytes', () => {
+    const files = [
+      selected({
+        displayRelPath: 'src/a.ts',
+        content: 'export {}',
+        languageId: 'ts',
+      }),
+    ];
+    const plain = generateMarkdown(document(files));
+    const noted = generateMarkdown(
+      document(files, {
+        documentPreamble: '  Investigate the timeout.\nSee logs.  ',
+      }),
+    );
+    expect(
+      noted.markdown.startsWith(
+        '# Code Context\n\nInvestigate the timeout.\nSee logs.\n\n## File Tree\n',
+      ),
+    ).toBe(true);
+    expect(noted.totalDocBytes).toBe(Buffer.byteLength(noted.markdown, 'utf8'));
+    expect(noted.totalDocBytes).toBeGreaterThan(plain.totalDocBytes);
+    expect(noted.estimatedTokens).toBe(estimateTokens(noted.markdown));
+
+    const blank = generateMarkdown(
+      document(files, { documentPreamble: ' \n\t ' }),
+    );
+    expect(blank.markdown).toBe(plain.markdown);
+    expect(blank.totalDocBytes).toBe(plain.totalDocBytes);
+  });
+
+  it('uses pre-sliced range text when the rest of the file was not loaded', () => {
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'dump.sql',
+          mode: 'ranges',
+          content: '',
+          languageId: 'sql',
+          ranges: [
+            {
+              start: 10,
+              end: 12,
+              header: 'L10:12',
+              content: 'select 1;\nselect 2;',
+            },
+          ],
+        }),
+      ]),
+    );
+    expect(result.markdown).toContain('```sql\nselect 1;\nselect 2;\n```');
+    expect(result.markdown).not.toContain('select 1;\nselect 2;\nselect');
+  });
+
+  it('falls back to Code Context when the title is blank', () => {
+    const result = generateMarkdown(
+      document(
+        [
+          selected({
+            displayRelPath: 'a.txt',
+            content: 'a',
+            languageId: 'txt',
+          }),
+        ],
+        {
+          documentTitle: '   ',
+        },
+      ),
+    );
+    expect(result.markdown.startsWith('# Code Context\n')).toBe(true);
+  });
+
+  it('masks secrets in code and leaves notes and descriptions unchanged', () => {
+    const secret = `sk-${'a'.repeat(20)}`;
+    const compiled = compileRedactor({
+      enableInlineRedaction: true,
+      builtInRedactPatterns: true,
+      redactPatterns: [],
+    });
+    const result = generateMarkdown(
+      document([
+        selected({
+          displayRelPath: 'src/auth.ts',
+          content: `const key = '${secret}';`,
+          languageId: 'ts',
+          prependedFileText: `keep ${secret}`,
+        }),
+        selected({
+          displayRelPath: 'src/note.ts',
+          mode: 'description',
+          description: `described ${secret}`,
+        }),
+      ]),
+      compiled,
+    );
+
+    expect(result.markdown).toContain("const key = '<REDACTED>';");
+    expect(result.markdown).toContain(`keep ${secret}`);
+    expect(result.markdown).toContain(`described ${secret}`);
+    expect(result.markdown).not.toContain(`const key = '${secret}'`);
+    expect(result.redactedMatchCount).toBe(1);
+    expect(result.redactedMatchesByFile).toEqual([
+      {
+        displayRelPath: 'src/auth.ts',
+        redactedMatchCount: 1,
+        occurrences: [
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
+        ],
+      },
+      { displayRelPath: 'src/note.ts', redactedMatchCount: 0 },
+    ]);
+    expect(
+      result.redactedMatchesByFile[0]?.occurrences?.[0]?.maskedPreview,
+    ).toContain('<REDACTED>');
+    expect(
+      result.redactedMatchesByFile[0]?.occurrences?.[0]?.maskedPreview,
+    ).not.toContain(secret);
+  });
+
+  it('returns the XML body from the markdown field when outputFormat is xml', () => {
+    const source = document(
+      [
+        selected({
+          displayRelPath: 'src/app.ts',
+          content: 'export {};',
+          languageId: 'ts',
+        }),
+      ],
+      {
+        outputFormat: 'xml',
+      },
+    );
+    const result = generateMarkdown(source);
+    expect(result.markdown).toBe(renderXml(source).xml);
+    expect(result.markdown.startsWith('<context title="Code Context">')).toBe(
+      true,
+    );
+    expect(result.redactedMatchCount).toBe(0);
+    expect(result.totalDocBytes).toBe(
+      Buffer.byteLength(result.markdown, 'utf8'),
+    );
+    expect(result.estimatedTokens).toBe(estimateTokens(result.markdown));
+  });
+});

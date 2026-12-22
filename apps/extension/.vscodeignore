@@ -1,0 +1,15 @@
+src/**
+test/**
+out-tsc/**
+coverage/**
+esbuild.config.mjs
+package-vsix.mjs
+eslint.config.mjs
+project.json
+tsconfig*.json
+*.tsbuildinfo
+node_modules/**
+vitest.config.mts
+**/*.map
+**/*.ts
+*.vsix

@@ -5,20 +5,49 @@ const eslintConfig = [
   ...nx.configs['flat/typescript'],
   ...nx.configs['flat/javascript'],
   {
-    ignores: ['**/dist', '**/out-tsc', '**/vitest.config.*.timestamp*'],
+    ignores: [
+      '**/dist',
+      '**/out-tsc',
+      '**/*.vsix',
+      '**/vitest.config.*.timestamp*',
+      '**/vite.config.*.timestamp*',
+    ],
   },
   {
-    files: ['**/*.ts', '**/*.tsx', '**/*.js', '**/*.jsx'],
+    files: [
+      '**/*.ts',
+      '**/*.tsx',
+      '**/*.js',
+      '**/*.jsx',
+      '**/*.mts',
+      '**/*.mjs',
+    ],
     rules: {
       '@nx/enforce-module-boundaries': [
         'error',
         {
-          enforceBuildableLibDependency: true,
+          enforceBuildableLibDependency: false,
           allow: ['^.*/eslint(\\.base)?\\.config\\.[cm]?[jt]s$'],
           depConstraints: [
             {
-              sourceTag: '*',
-              onlyDependOnLibsWithTags: ['*'],
+              sourceTag: 'env:universal',
+              onlyDependOnLibsWithTags: ['env:universal'],
+            },
+            {
+              sourceTag: 'env:browser',
+              onlyDependOnLibsWithTags: ['env:universal', 'env:browser'],
+            },
+            {
+              sourceTag: 'env:node',
+              onlyDependOnLibsWithTags: ['env:universal', 'env:node'],
+            },
+            {
+              sourceTag: 'env:vscode',
+              onlyDependOnLibsWithTags: [
+                'env:universal',
+                'env:node',
+                'env:vscode',
+              ],
             },
           ],
         },
@@ -26,18 +55,35 @@ const eslintConfig = [
     },
   },
   {
-    files: [
-      '**/*.ts',
-      '**/*.tsx',
-      '**/*.cts',
-      '**/*.mts',
-      '**/*.js',
-      '**/*.jsx',
-      '**/*.cjs',
-      '**/*.mjs',
-    ],
-    // Override or add rules here
-    rules: {},
+    files: ['packages/core/src/**/*.ts', 'apps/webview-ui/src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            'vscode',
+            'fs',
+            'path',
+            'crypto',
+            'http',
+            'os',
+            'child_process',
+          ],
+          patterns: ['node:*'],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/node-core/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['vscode'],
+        },
+      ],
+    },
   },
 ];
 

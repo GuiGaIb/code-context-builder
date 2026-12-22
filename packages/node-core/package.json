@@ -1,0 +1,41 @@
+{
+  "name": "@ccb/node-core",
+  "version": "0.5.1",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "@ccb/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "@ccb/source": "./src/*.ts",
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./mcp/ideApis": {
+      "@ccb/source": "./src/mcp/ideApis.d.ts",
+      "types": "./src/mcp/ideApis.d.ts",
+      "default": "./src/mcp/ideApis.d.ts"
+    },
+    "./mcp/*": {
+      "@ccb/source": "./src/mcp/*.ts",
+      "types": "./dist/mcp/*.d.ts",
+      "default": "./dist/mcp/*.js"
+    },
+    "./skills/*": {
+      "@ccb/source": "./src/skills/*.ts",
+      "types": "./dist/skills/*.d.ts",
+      "default": "./dist/skills/*.js"
+    }
+  },
+  "dependencies": {
+    "@ccb/core": "workspace:*",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  }
+}

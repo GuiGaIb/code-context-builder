@@ -1,0 +1,240 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/GuillermoGarcia/vs-code-context/main/schemas/ctx-preset.schema.json",
+  "title": "Code Context Builder Preset (*.ctx.yaml)",
+  "description": "Configuration schema for Code Context Builder version 1 *.ctx.yaml presets.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "Schema version of the *.ctx.yaml preset format. Must be 1."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Human-readable preset name shown in the Builder UI, Sidebar, and MCP tools. Defaults to the file stem when omitted."
+    },
+    "multiRoot": {
+      "type": "boolean",
+      "description": "When true, file and customRoot paths are prefixed with workspace folder aliases (<folderAlias>/<path>) for multi-root workspaces."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["standalone", "split"],
+      "default": "standalone",
+      "description": "Whether the preset renders as a single document (standalone) or multiple logical part documents (split)."
+    },
+    "customRoot": {
+      "type": "string",
+      "default": "",
+      "description": "Workspace-relative display root directory. Empty string or '.' means the workspace root."
+    },
+    "outputFormat": {
+      "type": "string",
+      "enum": ["markdown", "xml"],
+      "description": "Optional output format override ('markdown' or 'xml'). Omit to use the workspace setting."
+    },
+    "targetPartMaxKB": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Soft per-part size budget in KB when mode is 'split'."
+    },
+    "documentTitle": {
+      "type": "string",
+      "description": "Top-level heading (Markdown H1 or XML title attribute) for the generated context bundle."
+    },
+    "documentPreamble": {
+      "type": "string",
+      "description": "Optional architectural overview rendered below the title (and shared across split parts)."
+    },
+    "taskTemplateId": {
+      "type": "string",
+      "enum": [
+        "none",
+        "review",
+        "explain-bug",
+        "write-tests",
+        "refactor",
+        "architecture",
+        "custom"
+      ],
+      "description": "Optional built-in or custom task/prompt template appended to the generated context."
+    },
+    "taskCustomText": {
+      "type": "string",
+      "description": "Custom or overridden prompt instructions rendered when taskTemplateId is active."
+    },
+    "scrubReplacements": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Optional client/name scrubbing pairs (needle -> replacement) applied across paths, trees, titles, notes, and code."
+    },
+    "files": {
+      "type": "array",
+      "description": "Ordered file entries for standalone presets.",
+      "items": {
+        "$ref": "#/$defs/fileEntry"
+      }
+    },
+    "parts": {
+      "type": "array",
+      "description": "Ordered split parts for split presets. Each workspace file may belong to at most one part.",
+      "items": {
+        "$ref": "#/$defs/partEntry"
+      }
+    },
+    "updatedAt": {
+      "type": "string",
+      "description": "Optional ISO-8601 timestamp of the last update."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": { "const": "split" }
+        },
+        "required": ["mode"]
+      },
+      "then": {
+        "required": ["parts"]
+      }
+    }
+  ],
+  "$defs": {
+    "outputMode": {
+      "type": "string",
+      "enum": ["full", "ranges", "outline", "diff", "description"],
+      "description": "How the file is included: 'full' content, 'ranges' line spans, 'outline' symbol skeleton, 'diff' vs. Git ref, or 'description' only."
+    },
+    "rangeAnchor": {
+      "type": "object",
+      "required": ["sliceHash", "headLine", "tailLine", "spanLength"],
+      "additionalProperties": false,
+      "description": "Fingerprint used to detect and relocate drifted line ranges when the file changes.",
+      "properties": {
+        "sliceHash": {
+          "type": "string",
+          "minLength": 1,
+          "description": "FNV-1a 32-bit hex fingerprint of the anchored line span."
+        },
+        "headLine": {
+          "type": "string",
+          "description": "Trimmed text of the first anchored line."
+        },
+        "tailLine": {
+          "type": "string",
+          "description": "Trimmed text of the last anchored line."
+        },
+        "spanLength": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of lines in the anchored span."
+        }
+      }
+    },
+    "rangeEntry": {
+      "type": "object",
+      "required": ["spec"],
+      "additionalProperties": false,
+      "properties": {
+        "spec": {
+          "type": "string",
+          "minLength": 1,
+          "description": "1-based inclusive line range spec such as 'L15:60' or 'L42'."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional explanatory note rendered immediately above this line range."
+        },
+        "prependedText": {
+          "type": "string",
+          "description": "Alias for 'note'."
+        },
+        "anchor": {
+          "$ref": "#/$defs/rangeAnchor"
+        }
+      }
+    },
+    "fileEntry": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["path"] }, { "required": ["workspaceRelPath"] }],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-root-relative POSIX file path."
+        },
+        "workspaceRelPath": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Alias for 'path'."
+        },
+        "mode": {
+          "$ref": "#/$defs/outputMode"
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional explanatory note rendered above the file block."
+        },
+        "prependedFileText": {
+          "type": "string",
+          "description": "Alias for 'note'."
+        },
+        "sensitive": {
+          "type": "boolean",
+          "description": "Marks the file as sensitive (forced to description-only rendering)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Custom description rendered when mode is 'description' or sensitive is true."
+        },
+        "ranges": {
+          "type": "array",
+          "description": "Line ranges included when mode is 'ranges'.",
+          "items": {
+            "$ref": "#/$defs/rangeEntry"
+          }
+        }
+      }
+    },
+    "partEntry": {
+      "type": "object",
+      "required": ["id", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique part identifier (used in filenames and MCP partId)."
+        },
+        "title": {
+          "type": "string",
+          "description": "Human-readable title for this split part."
+        },
+        "preamble": {
+          "type": "string",
+          "description": "Optional overview specific to this split part."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "When true, Auto-Pack preserves this part and its files verbatim instead of repacking them."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileEntry"
+          }
+        }
+      }
+    }
+  }
+}

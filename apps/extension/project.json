@@ -1,0 +1,64 @@
+{
+  "name": "extension",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/extension/src",
+  "projectType": "application",
+  "tags": ["env:vscode"],
+  "implicitDependencies": ["webview-ui"],
+  "targets": {
+    "compile": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "inputs": ["production", "^production"],
+      "outputs": [
+        "{projectRoot}/dist/extension.cjs",
+        "{projectRoot}/dist/extension.cjs.map"
+      ],
+      "options": {
+        "command": "node apps/extension/esbuild.config.mjs"
+      }
+    },
+    "build": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build", "typecheck", "webview-ui:build", "compile"],
+      "inputs": ["production", "^production"],
+      "options": {
+        "command": "node -e \"process.exit(0)\""
+      }
+    },
+    "watch": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "node apps/extension/esbuild.config.mjs --watch",
+          "vite build --config apps/webview-ui/vite.config.ts --watch"
+        ],
+        "parallel": true
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -b apps/extension/tsconfig.json"
+      }
+    },
+    "test-ci": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
+      "inputs": ["default", "^production"],
+      "cache": true,
+      "options": {
+        "cwd": "apps/extension",
+        "command": "vitest run"
+      }
+    },
+    "package": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["typecheck", "build"],
+      "options": {
+        "cwd": "apps/extension",
+        "command": "node package-vsix.mjs"
+      }
+    }
+  }
+}

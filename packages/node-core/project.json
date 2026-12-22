@@ -1,0 +1,19 @@
+{
+  "name": "node-core",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "packages/node-core/src",
+  "projectType": "library",
+  "tags": ["env:node"],
+  "targets": {
+    "test-ci": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
+      "inputs": ["default", "^production"],
+      "cache": true,
+      "options": {
+        "cwd": "packages/node-core",
+        "command": "vitest run"
+      }
+    }
+  }
+}

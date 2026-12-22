@@ -4,6 +4,16 @@
   "sourceRoot": "packages/core/src",
   "projectType": "library",
   "tags": ["env:universal"],
-  "// targets": "to see all targets run: nx show project core --web",
-  "targets": {}
+  "targets": {
+    "test-ci": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
+      "inputs": ["default", "^production"],
+      "cache": true,
+      "options": {
+        "cwd": "packages/core",
+        "command": "vitest run"
+      }
+    }
+  }
 }

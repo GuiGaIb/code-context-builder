@@ -5,6 +5,15 @@
   "references": [
     {
       "path": "./packages/core"
+    },
+    {
+      "path": "./packages/node-core"
+    },
+    {
+      "path": "./apps/webview-ui"
+    },
+    {
+      "path": "./apps/extension"
     }
   ]
 }

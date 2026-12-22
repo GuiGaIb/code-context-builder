@@ -4,6 +4,7 @@
 dist
 tmp
 out-tsc
+*.tsbuildinfo
 
 # dependencies
 node_modules
@@ -37,6 +38,9 @@ testem.log
 # System Files
 .DS_Store
 Thumbs.db
+
+*.vsix
+.vscode-test/
 
 .nx/cache
 .nx/workspace-data

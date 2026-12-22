@@ -1,0 +1,561 @@
+{
+  "name": "code-context-builder",
+  "displayName": "Code Context Builder",
+  "description": "Select workspace files and copy a structured Markdown context document to the clipboard, and expose that session to local AI assistants through a loopback MCP server.",
+  "version": "0.5.1",
+  "publisher": "GuillermoGarcia",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Sensitive-file globs, secret redaction patterns, and local MCP server controls are restricted in untrusted workspaces.",
+      "restrictedConfigurations": [
+        "codeContextBuilder.sensitiveFiles",
+        "codeContextBuilder.enableInlineRedaction",
+        "codeContextBuilder.builtInRedactPatterns",
+        "codeContextBuilder.redactPatterns",
+        "codeContextBuilder.mcp.enabled",
+        "codeContextBuilder.mcp.allowUiMutation",
+        "codeContextBuilder.mcp.allowPresetMutation",
+        "codeContextBuilder.mcp.presetMutationPolicy",
+        "codeContextBuilder.mcp.shortName",
+        "codeContextBuilder.redactStrictness",
+        "codeContextBuilder.egressLog.enabled"
+      ]
+    }
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "context",
+    "markdown",
+    "llm",
+    "prompt",
+    "code-context",
+    "file-tree",
+    "clipboard",
+    "ranges",
+    "mcp",
+    "model-context-protocol",
+    "copilot",
+    "cursor",
+    "presets"
+  ],
+  "icon": "assets/icon.png",
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished",
+    "workspaceContains:**/*",
+    "onView:codeContextBuilder.activeView",
+    "onView:codeContextBuilder.presetsView",
+    "onCommand:codeContextBuilder.open",
+    "onCommand:codeContextBuilder.openWithSelection",
+    "onCommand:codeContextBuilder.addEditorSelection",
+    "onCommand:codeContextBuilder.copyMcpConfig",
+    "onCommand:codeContextBuilder.copyMcpCliCommand",
+    "onCommand:codeContextBuilder.restartMcpServer",
+    "onCommand:codeContextBuilder.copyActiveContext",
+    "onCommand:codeContextBuilder.migrateLegacyPresets",
+    "onCommand:codeContextBuilder.openPresetFile",
+    "onCommand:codeContextBuilder.copyPresetBundle",
+    "onCommand:codeContextBuilder.exportPresetFiles",
+    "onCommand:codeContextBuilder.crystallizeActiveContext",
+    "onCommand:codeContextBuilder.crystallizePresetSnapshot",
+    "onCommand:codeContextBuilder.clearActiveContext",
+    "onCommand:codeContextBuilder.openPresetYaml",
+    "onCommand:codeContextBuilder.openSnapshotFile",
+    "onCommand:codeContextBuilder.compareSnapshot",
+    "onCommand:codeContextBuilder.openActiveFile",
+    "onCommand:codeContextBuilder.refreshSidebar",
+    "onCommand:codeContextBuilder.installWorkspaceSkills",
+    "onCommand:codeContextBuilder.openEgressLog",
+    "onCommand:codeContextBuilder.openSettings"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codeContextBuilderSidebar",
+          "title": "Code Context",
+          "icon": "assets/sidebar-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "codeContextBuilderSidebar": [
+        {
+          "id": "codeContextBuilder.activeView",
+          "name": "Active Context"
+        },
+        {
+          "id": "codeContextBuilder.presetsView",
+          "name": "Presets & Snapshots"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codeContextBuilder.open",
+        "title": "Code Context: Open Context Builder",
+        "icon": "$(window)"
+      },
+      {
+        "command": "codeContextBuilder.openWithSelection",
+        "title": "Open in Code Context Builder"
+      },
+      {
+        "command": "codeContextBuilder.addEditorSelection",
+        "title": "Add Selection to Code Context"
+      },
+      {
+        "command": "codeContextBuilder.copyMcpConfig",
+        "title": "Code Context: Copy MCP Server Config (JSON)"
+      },
+      {
+        "command": "codeContextBuilder.copyMcpCliCommand",
+        "title": "Copy Claude Code MCP Add Command",
+        "category": "Code Context"
+      },
+      {
+        "command": "codeContextBuilder.restartMcpServer",
+        "title": "Code Context: Restart Local MCP Server"
+      },
+      {
+        "command": "codeContextBuilder.copyActiveContext",
+        "title": "Code Context: Copy Current Bundle to Clipboard",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "codeContextBuilder.migrateLegacyPresets",
+        "title": "Code Context: Migrate Legacy JSON Presets to YAML",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "codeContextBuilder.openPresetFile",
+        "title": "Code Context: Apply Preset in Builder",
+        "icon": "$(window)"
+      },
+      {
+        "command": "codeContextBuilder.copyPresetBundle",
+        "title": "Code Context: Copy Preset Context Bundle",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "codeContextBuilder.exportPresetFiles",
+        "title": "Code Context: Export Preset Bundle...",
+        "icon": "$(export)"
+      },
+      {
+        "command": "codeContextBuilder.crystallizeActiveContext",
+        "title": "Code Context: Crystallize Active Snapshot",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "codeContextBuilder.crystallizePresetSnapshot",
+        "title": "Code Context: Crystallize Preset Snapshot",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "codeContextBuilder.clearActiveContext",
+        "title": "Code Context: Clear Active Context",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "codeContextBuilder.openPresetYaml",
+        "title": "Code Context: Open Preset YAML",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "codeContextBuilder.openSnapshotFile",
+        "title": "Code Context: Open Snapshot",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "codeContextBuilder.compareSnapshot",
+        "title": "Code Context: Compare Snapshot...",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "codeContextBuilder.openActiveFile",
+        "title": "Code Context: Open File"
+      },
+      {
+        "command": "codeContextBuilder.refreshSidebar",
+        "title": "Code Context: Refresh Presets & Snapshots",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeContextBuilder.installWorkspaceSkills",
+        "title": "Code Context: Install Workspace Agent Skills & Slash Commands"
+      },
+      {
+        "command": "codeContextBuilder.openEgressLog",
+        "title": "Code Context: Open Egress Audit Log",
+        "icon": "$(output)"
+      },
+      {
+        "command": "codeContextBuilder.openSettings",
+        "title": "Manage Settings",
+        "category": "Code Context",
+        "icon": "$(gear)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "codeContextBuilder.copyActiveContext",
+        "key": "ctrl+alt+shift+c",
+        "mac": "cmd+alt+shift+c",
+        "when": "workspaceFolderCount > 0"
+      }
+    ],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "codeContextBuilder.mcpProvider",
+        "label": "Code Context Builder"
+      }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "codeContextBuilder.openWithSelection",
+          "group": "navigation"
+        },
+        {
+          "command": "codeContextBuilder.openPresetFile",
+          "when": "resourceFilename =~ /\\.ctx\\.yaml$/",
+          "group": "codeContextBuilder@1"
+        },
+        {
+          "command": "codeContextBuilder.copyPresetBundle",
+          "when": "resourceFilename =~ /\\.ctx\\.yaml$/",
+          "group": "codeContextBuilder@2"
+        },
+        {
+          "command": "codeContextBuilder.exportPresetFiles",
+          "when": "resourceFilename =~ /\\.ctx\\.yaml$/",
+          "group": "codeContextBuilder@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "codeContextBuilder.addEditorSelection",
+          "when": "editorTextFocus",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "codeContextBuilder.open",
+          "when": "view == codeContextBuilder.activeView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeContextBuilder.copyActiveContext",
+          "when": "view == codeContextBuilder.activeView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeContextBuilder.crystallizeActiveContext",
+          "when": "view == codeContextBuilder.activeView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "codeContextBuilder.clearActiveContext",
+          "when": "view == codeContextBuilder.activeView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "codeContextBuilder.openSettings",
+          "when": "view == codeContextBuilder.activeView",
+          "group": "navigation@5"
+        },
+        {
+          "command": "codeContextBuilder.refreshSidebar",
+          "when": "view == codeContextBuilder.presetsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeContextBuilder.openSettings",
+          "when": "view == codeContextBuilder.presetsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeContextBuilder.openSettings",
+          "when": "view == codeContextBuilder.activeView || view == codeContextBuilder.presetsView",
+          "group": "navigation@99"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "codeContextBuilder.openPresetFile",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^preset\\.(standalone|local|split)$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeContextBuilder.copyPresetBundle",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^preset\\.(standalone|local|part)$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "codeContextBuilder.exportPresetFiles",
+          "when": "view == codeContextBuilder.presetsView && viewItem == preset.split",
+          "group": "inline@2"
+        },
+        {
+          "command": "codeContextBuilder.openPresetYaml",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^preset\\.(standalone|split)$/",
+          "group": "inline@3"
+        },
+        {
+          "command": "codeContextBuilder.copyPresetBundle",
+          "when": "view == codeContextBuilder.presetsView && viewItem == preset.split",
+          "group": "1_actions@1"
+        },
+        {
+          "command": "codeContextBuilder.exportPresetFiles",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^preset\\.(standalone|local|split)$/",
+          "group": "1_actions@2"
+        },
+        {
+          "command": "codeContextBuilder.crystallizePresetSnapshot",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^preset\\.(standalone|local|split)$/",
+          "group": "1_actions@3"
+        },
+        {
+          "command": "codeContextBuilder.openSnapshotFile",
+          "when": "view == codeContextBuilder.presetsView && viewItem == snapshot.file",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeContextBuilder.compareSnapshot",
+          "when": "view == codeContextBuilder.presetsView && viewItem =~ /^snapshot\\.(file|folder)$/",
+          "group": "1_actions@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "codeContextBuilder.openWithSelection",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.openPresetYaml",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.openSnapshotFile",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.openActiveFile",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.refreshSidebar",
+          "when": "false"
+        }
+      ]
+    },
+    "yamlValidation": [
+      {
+        "fileMatch": "*.ctx.yaml",
+        "url": "./schemas/ctx-preset.schema.json"
+      }
+    ],
+    "configuration": {
+      "title": "Code Context Builder",
+      "properties": {
+        "codeContextBuilder.documentTitle": {
+          "type": "string",
+          "default": "Code Context",
+          "description": "Top-level H1 title of the generated Markdown document."
+        },
+        "codeContextBuilder.treeStyle": {
+          "type": "string",
+          "enum": [
+            "unicode",
+            "ascii"
+          ],
+          "default": "unicode",
+          "description": "Characters used to render the directory tree (├──/└── or |--/`--)."
+        },
+        "codeContextBuilder.respectGitignore": {
+          "type": "boolean",
+          "default": true,
+          "description": "When enabled, nested .gitignore rules skip ignored files during folder selection. Ignored files can still be selected explicitly. Rules are always evaluated against POSIX-normalized paths relative to the workspace root, even when a custom root directory is selected."
+        },
+        "codeContextBuilder.fileSoftLimitKB": {
+          "type": "number",
+          "default": 50,
+          "minimum": 0,
+          "description": "Per-file effective content size warning threshold in kibibytes (1 KB = 1024 bytes)."
+        },
+        "codeContextBuilder.fileHardLimitKB": {
+          "type": "number",
+          "default": 250,
+          "minimum": 0,
+          "description": "Per-file effective content size error threshold in kibibytes (1 KB = 1024 bytes). Blocks Markdown generation until resolved."
+        },
+        "codeContextBuilder.totalSoftLimitKB": {
+          "type": "number",
+          "default": 512,
+          "minimum": 0,
+          "description": "Total generated Markdown document size warning threshold in kibibytes (1 KB = 1024 bytes)."
+        },
+        "codeContextBuilder.totalHardLimitKB": {
+          "type": "number",
+          "default": 2048,
+          "minimum": 0,
+          "description": "Total generated Markdown document size error threshold in kibibytes (1 KB = 1024 bytes). Blocks generation until reduced."
+        },
+        "codeContextBuilder.sensitiveFiles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {
+            "**/.env": "Sensitive environment configuration omitted.",
+            "**/.env.*": "Sensitive environment configuration omitted.",
+            "**/*.pem": "Private key omitted.",
+            "**/*.key": "Secret key omitted."
+          },
+          "description": "Workspace-root-relative POSIX glob patterns mapped to the default custom description for a matched file. Patterns are always evaluated against paths relative to the workspace root, even when a custom root directory is selected. An empty message falls back to \"This file has been marked as sensitive\"."
+        },
+        "codeContextBuilder.outputFormat": {
+          "type": "string",
+          "enum": [
+            "markdown",
+            "xml"
+          ],
+          "default": "markdown",
+          "description": "Default output template. Markdown uses headings and fenced code blocks. XML emits context, file_tree, and file tags. A session or preset can override this."
+        },
+        "codeContextBuilder.statusBar.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the active Code Context Builder summary (files, estimated tokens, and MCP state) in the VS Code status bar."
+        },
+        "codeContextBuilder.enableInlineRedaction": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scan outgoing full, range, and diff payloads for inline secret patterns and mask matches with <REDACTED>."
+        },
+        "codeContextBuilder.builtInRedactPatterns": {
+          "type": "boolean",
+          "default": true,
+          "description": "Include built-in patterns for common credentials (OpenAI, Anthropic, GitHub, Google, AWS, npm, GitLab, JWT, PEM private keys, Slack, Bearer tokens, Azure/SQL secrets, and URL basic-auth passwords)."
+        },
+        "codeContextBuilder.redactStrictness": {
+          "type": "string",
+          "enum": [
+            "standard",
+            "strict"
+          ],
+          "default": "standard",
+          "description": "standard masks high-confidence credentials. strict also masks generic password, secret, and API-key assignments of at least 8 characters, plus 40-character aws_secret_access_key values."
+        },
+        "codeContextBuilder.redactPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Custom JavaScript regular expressions applied when inline redaction is enabled. Each pattern is evaluated with the global flag. Invalid patterns, backreferences, and nested quantifiers such as (a+)+ are ignored."
+        },
+        "codeContextBuilder.scrubReplacements": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Client, organization, or domain name replacements (needle -> replacement) applied across rendered file paths, trees, titles, notes, and code bodies after secret redaction."
+        },
+        "codeContextBuilder.languageOverrides": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {
+            "**/.env": "sh",
+            "**/.env.*": "sh",
+            "**/.husky/*": "sh",
+            "**/Dockerfile*": "dockerfile",
+            "**/Makefile": "makefile"
+          },
+          "description": "Workspace-root-relative POSIX glob patterns mapped to a Markdown code-fence language. Patterns are always evaluated against paths relative to the workspace root, even when a custom root directory is selected. The first matching pattern wins."
+        },
+        "codeContextBuilder.mcp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Start the local loopback MCP server (127.0.0.1) and auto-register it with supported AI editors (VS Code Copilot, Cursor)."
+        },
+        "codeContextBuilder.mcp.allowUiMutation": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Allow AI tools to open and update selections/ranges in the Code Context Builder UI (curate_ui_selection)."
+        },
+        "codeContextBuilder.mcp.allowPresetMutation": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Allow AI tools to create or update saved context presets (*.ctx.yaml or workspace state) and crystallize snapshots (save_context_preset, crystallize_context_snapshot). When false, preset writes are denied even if mcp.presetMutationPolicy is prompt or always."
+        },
+        "codeContextBuilder.mcp.presetMutationPolicy": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "always",
+            "never"
+          ],
+          "default": "prompt",
+          "scope": "machine",
+          "description": "How MCP preset and snapshot writes are confirmed after allowPresetMutation is on. prompt asks with Allow for Workspace, Allow Once, and Deny. always writes without asking. never denies every write."
+        },
+        "codeContextBuilder.mcp.shortName": {
+          "type": "string",
+          "default": "ccb",
+          "pattern": "^[a-z0-9_-]{2,16}$",
+          "description": "Short identifier used when registering the MCP server and generating client config. Keeps slash commands concise. Values outside ^[a-z0-9_-]{2,16}$ fall back to ccb."
+        },
+        "codeContextBuilder.presets.directories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".code-context/presets"
+          ],
+          "description": "Workspace-relative directories searched for *.ctx.yaml presets. New shared presets are written to the first valid directory."
+        },
+        "codeContextBuilder.snapshots.directory": {
+          "type": "string",
+          "default": ".code-context/snapshots",
+          "description": "Workspace-relative directory where crystallized context snapshots are saved."
+        },
+        "codeContextBuilder.egressLog.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Append a SHA-256 audit line to VS Code workspace storage (never the repository) whenever a bundle is copied, saved, exported, snapshotted, or read by MCP."
+        },
+        "codeContextBuilder.skills.autoInstallUserSlashCommands": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Automatically keep user-global Cursor slash commands (~/.cursor/commands/ccb-curate.md and ccb-preset.md) up to date on startup when running inside Cursor."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@ccb/core": "workspace:*",
+    "@ccb/node-core": "workspace:*"
+  }
+}
