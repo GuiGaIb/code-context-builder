@@ -6,6 +6,11 @@ export default defineConfig({
   resolve: {
     conditions: ['@ccb/source', 'module', 'browser', 'development|production'],
   },
+  ssr: {
+    resolve: {
+      conditions: ['@ccb/source', 'node', 'development|production'],
+    },
+  },
   test: {
     name: 'extension',
     watch: false,
@@ -13,5 +18,10 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.ts'],
     passWithNoTests: true,
+    server: {
+      deps: {
+        inline: [/^@ccb\//],
+      },
+    },
   },
 });

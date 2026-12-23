@@ -1,6 +1,10 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { redactorFor } from '@ccb/core/config';
+import {
+  DEFAULT_PRESETS_DIRECTORY,
+  LEGACY_PRESETS_DIRECTORY,
+  redactorFor,
+} from '@ccb/core/config';
 import {
   BINARY_SAMPLE_BYTES,
   isBinary,
@@ -9,6 +13,7 @@ import {
 } from '@ccb/core/fileInspector';
 import { formatTokenEstimate } from '@ccb/core/format';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
+import { kbSlug } from '@ccb/core/knowledgeBase';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
   mergeRelatedCandidates,
@@ -42,6 +47,7 @@ import { MCP_HTTP_SERVER_VERSION } from './ideRegistration';
 import type {
   ContextPreset,
   CuratedEntry,
+  KbEntryStatus,
   PresetMode,
   PresetPart,
   PresetScope,
@@ -58,6 +64,7 @@ import {
   type BundleResult,
   type NormalizedEntry,
 } from '../headlessBundler';
+import type { KnowledgeBaseStore } from '../knowledgeBaseStore';
 import type { EgressRecordInput } from '../egressLog';
 
 const ACTIVE_RESOURCE_URI = 'context://active';
@@ -66,7 +73,11 @@ const PRESET_MUTATION_DISABLED =
 const PRESET_MUTATION_NEVER =
   'Preset creation and modification via MCP is disabled by codeContextBuilder.mcp.presetMutationPolicy (never).';
 const PRESET_MUTATION_DENIED =
-  'The MCP agent was not allowed to write presets and snapshots in this workspace.';
+  'The MCP agent was not allowed to write presets, snapshots, and Knowledge Bases in this workspace.';
+const KB_MULTI_ROOT_ERROR =
+  'Knowledge Bases require a single-folder workspace in v0.6.0.';
+const KB_STORE_UNAVAILABLE =
+  'Knowledge Base storage is not available in this host.';
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -152,6 +163,10 @@ export interface McpToolHost {
     workspaceRelPath: string,
     customRoot?: string,
   ): Promise<RelatedFileCandidate[]>;
+  /** Notify the host that a workspace's Knowledge Bases were created, updated, or deleted. */
+  knowledgeBasesChanged?(workspaceName: string): void;
+  /** Return the disk-backed Knowledge Base store for `workspaceName`, if supported by the host. */
+  kbStoreFor?(workspaceName: string): KnowledgeBaseStore | undefined;
 }
 
 const rangeInput = z.object({
@@ -166,6 +181,13 @@ const presetEntryInput = z.object({
   prependedFileText: z.string().optional(),
   ranges: z.array(rangeInput).optional(),
   description: z.string().optional(),
+});
+
+const kbEntryInput = z.object({
+  path: z.string().describe('Workspace-relative POSIX file path.'),
+  description: z
+    .string()
+    .describe('Markdown architectural summary for the target file.'),
 });
 
 const taskTemplateField = z.enum([
@@ -199,7 +221,7 @@ type WorkspaceHit =
   | { ok: false; message: string };
 
 /**
- * Register the Code Context Builder resource, prompt, and six tools.
+ * Register the Code Context Builder resource, three prompts, and ten tools.
  * A new server is created per HTTP request; session state lives on {@link McpToolHost}.
  */
 export function createContextMcpServer(host: McpToolHost): McpServer {
@@ -278,6 +300,43 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
         {
           role: 'user' as const,
           content: { type: 'text' as const, text: featurePresetPrompt(args) },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'curate-kb',
+    {
+      title: 'Curate Knowledge Base',
+      description:
+        'Trace a domain or refresh stale Knowledge Base entries and draft compact 4-bullet file summaries (mode: description)',
+      argsSchema: z.object({
+        focus: z
+          .string()
+          .optional()
+          .describe(
+            'Domain, subsystem, or lens to summarize into a Knowledge Base.',
+          ),
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Optional workspace-relative KB directory (e.g. .ccb/kb/auth) to inspect or refresh.',
+          ),
+        persist: z
+          .boolean()
+          .optional()
+          .describe(
+            'When true, persist directly via upsert_knowledge_base. Defaults to staging in the UI for review.',
+          ),
+      }),
+    },
+    (args) => ({
+      messages: [
+        {
+          role: 'user' as const,
+          content: { type: 'text' as const, text: curateKbPrompt(args) },
         },
       ],
     }),
@@ -453,7 +512,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
     {
       title: 'Crystallize Context Snapshot',
       description:
-        'Write an immutable, Git-SHA-stamped snapshot (.md or .xml) of the active context or a saved preset into .code-context/snapshots/.',
+        'Write an immutable, Git-SHA-stamped snapshot (.md or .xml) of the active context or a saved preset into .ccb/snapshots/.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -532,6 +591,91 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
     (args) => curateUiSelection(host, args),
   );
 
+  server.registerTool(
+    'list_knowledge_bases',
+    {
+      title: 'List Knowledge Bases',
+      description:
+        'Discover .ccb/kb/* Knowledge Bases (manifest.kb.yaml + *.kb.md) with deterministic SHA-256 staleness status (fresh, stale, missing_target). Single-folder workspaces only in v0.6.0.',
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: z.object({
+        ...workspaceField,
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Optional workspace-relative KB directory (for example ".ccb/kb/auth").',
+          ),
+        statusFilter: z
+          .enum(['all', 'stale', 'fresh', 'missing_target'])
+          .optional()
+          .describe(
+            'Filter returned entries by staleness status. Defaults to "all".',
+          ),
+        includeDescriptions: z
+          .boolean()
+          .optional()
+          .describe(
+            'Include Markdown summary bodies on each entry. Defaults to true; set false for fast metadata/staleness checks.',
+          ),
+      }),
+    },
+    (args) => listKnowledgeBasesTool(host, args),
+  );
+
+  server.registerTool(
+    'upsert_knowledge_base',
+    {
+      title: 'Upsert Knowledge Base',
+      description:
+        'Create or update a Knowledge Base manifest.kb.yaml and *.kb.md entries with freshly computed sourceSha256 and sourceBytes. Protected by mcp.allowPresetMutation and mcp.presetMutationPolicy. Single-folder workspaces only in v0.6.0.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({
+        ...workspaceField,
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Target workspace-relative KB directory (defaults to ".ccb/kb/<slug>").',
+          ),
+        slug: z
+          .string()
+          .optional()
+          .describe('Slug used when kbDir is omitted.'),
+        name: z
+          .string()
+          .optional()
+          .describe('Human-readable Knowledge Base name in manifest.kb.yaml.'),
+        description: z
+          .string()
+          .optional()
+          .describe('Optional Knowledge Base description in manifest.kb.yaml.'),
+        entries: z
+          .array(kbEntryInput)
+          .optional()
+          .describe('Entries to create or update with fresh SHA-256 hashes.'),
+        deletePaths: z
+          .array(z.string())
+          .optional()
+          .describe(
+            'Optional workspace-relative target paths to remove from the KB.',
+          ),
+        openInUi: z
+          .boolean()
+          .optional()
+          .describe(
+            'When true and mcp.allowUiMutation is enabled, stage the updated descriptions in the Builder panel.',
+          ),
+      }),
+    },
+    (args) => upsertKnowledgeBaseTool(host, args),
+  );
+
   return server;
 }
 
@@ -577,6 +721,37 @@ function featurePresetPrompt(args: {
     '3. Add helpful per-file prependedFileText or per-range prependedText annotations so a reviewer or future LLM immediately understands why each slice is included.',
     '4. When the curated context would exceed ~190 KB, organize it with mode: "split", targetPartMaxKB: 190, and logical parts (keeping each file in a single part).',
     `5. Call save_context_preset with openInUi: true so the preset is persisted (*.ctx.yaml when shared) and displayed in Code Context Builder for immediate review. Use scope "${scope}".`,
+  ].join('\n');
+}
+
+function curateKbPrompt(args: {
+  focus?: string;
+  kbDir?: string;
+  persist?: boolean;
+}): string {
+  const focus =
+    args.focus !== undefined && args.focus.trim() !== ''
+      ? args.focus.trim()
+      : 'the requested subsystem or stale Knowledge Base entries';
+  const kbDir = args.kbDir?.trim();
+  const persist = args.persist === true;
+  return [
+    `Curate high-density Knowledge Base summaries for: ${focus}.`,
+    ...(kbDir !== undefined && kbDir !== ''
+      ? [`Target Knowledge Base directory: ${kbDir}.`]
+      : []),
+    '',
+    '1. Call list_knowledge_bases first when inspecting or refreshing an existing Knowledge Base (pay attention to staleCount > 0).',
+    '2. Trace schemas, entry points, callers, and tests across the domain (use find_related_files when helpful).',
+    '3. Draft every file entry in mode: "description" using the strict 4-bullet rubric:',
+    '   - **Role:** 1-sentence architectural purpose in this lens.',
+    '   - **Key Exports & Contracts:** Primary functions, classes, types, or endpoints.',
+    '   - **Dependencies & Side Effects:** Upstream/downstream collaborators, I/O, state mutations.',
+    '   - **Invariants & Gotchas:** Edge cases, auth/validation rules, ordering constraints.',
+    '4. Set documentTitle to the proposed KB Name and documentPreamble to the proposed KB Description.',
+    persist
+      ? '5. Call upsert_knowledge_base to persist the manifest.kb.yaml and *.kb.md files with fresh SHA-256 hashes.'
+      : '5. Call curate_ui_selection with action: "replace", all entries in mode: "description", and revealPanel: true so the developer can review and click KB -> Save Descriptions to KB... (only call upsert_knowledge_base directly if asked to persist).',
   ].join('\n');
 }
 
@@ -2275,6 +2450,250 @@ async function curateSplitSelection(
   });
 }
 
+async function listKnowledgeBasesTool(
+  host: McpToolHost,
+  args: {
+    workspaceFolder?: string;
+    kbDir?: string;
+    statusFilter?: 'all' | KbEntryStatus;
+    includeDescriptions?: boolean;
+  },
+): Promise<CallToolResult> {
+  if (host.workspaces().length > 1) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const resolved = resolveWorkspace(host, args.workspaceFolder);
+  if (!resolved.ok) {
+    return toolError(resolved.message);
+  }
+  const session = resolved.workspace.session;
+  if (session.isMultiRoot === true) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const store = host.kbStoreFor?.(resolved.workspace.name);
+  if (store === undefined) {
+    return toolError(KB_STORE_UNAVAILABLE);
+  }
+
+  let requestedKbDir: string | undefined;
+  if (args.kbDir !== undefined && args.kbDir.trim() !== '') {
+    const normalized = toWorkspaceRelative(args.kbDir);
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      return toolError(
+        `Invalid kbDir "${args.kbDir}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+    requestedKbDir = normalized;
+  }
+
+  const rawKbs =
+    requestedKbDir !== undefined
+      ? (() =>
+          store
+            .get(requestedKbDir)
+            .then((kb) => (kb === undefined ? [] : [kb])))()
+      : store.discover(session.config.knowledgeBases.globs);
+
+  const statusFilter = args.statusFilter ?? 'all';
+  const includeDescriptions = args.includeDescriptions !== false;
+  const discovered = await rawKbs;
+  const knowledgeBases = discovered
+    .map((kb) => {
+      const filteredEntries =
+        statusFilter === 'all'
+          ? kb.entries
+          : kb.entries.filter((entry) => entry.status === statusFilter);
+      const entries = includeDescriptions
+        ? filteredEntries
+        : filteredEntries.map((entry) => ({
+            targetPath: entry.targetPath,
+            workspaceRelPath: entry.workspaceRelPath,
+            artifactRelPath: entry.artifactRelPath,
+            status: entry.status,
+            ...(entry.sourceBytes !== undefined
+              ? { sourceBytes: entry.sourceBytes }
+              : {}),
+            ...(entry.currentBytes !== undefined
+              ? { currentBytes: entry.currentBytes }
+              : {}),
+            ...(entry.updatedAt !== undefined
+              ? { updatedAt: entry.updatedAt }
+              : {}),
+          }));
+      return {
+        ...kb,
+        entries,
+      };
+    })
+    .filter(
+      (kb) =>
+        requestedKbDir !== undefined ||
+        statusFilter === 'all' ||
+        kb.entries.length > 0,
+    );
+
+  return toolJson({
+    count: knowledgeBases.length,
+    knowledgeBases,
+  });
+}
+
+async function upsertKnowledgeBaseTool(
+  host: McpToolHost,
+  args: {
+    workspaceFolder?: string;
+    kbDir?: string;
+    slug?: string;
+    name?: string;
+    description?: string;
+    entries?: z.infer<typeof kbEntryInput>[];
+    deletePaths?: string[];
+    openInUi?: boolean;
+  },
+): Promise<CallToolResult> {
+  if (host.workspaces().length > 1) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const resolved = resolveWorkspace(host, args.workspaceFolder);
+  if (!resolved.ok) {
+    return toolError(resolved.message);
+  }
+  const session = resolved.workspace.session;
+  if (session.isMultiRoot === true) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const refused = await refusePresetMutation(
+    host,
+    session,
+    resolved.workspace.name,
+    'upsert_knowledge_base',
+  );
+  if (refused !== undefined) {
+    return refused;
+  }
+  const store = host.kbStoreFor?.(resolved.workspace.name);
+  if (store === undefined) {
+    return toolError(KB_STORE_UNAVAILABLE);
+  }
+
+  let kbDir: string;
+  if (args.kbDir !== undefined && args.kbDir.trim() !== '') {
+    const normalized = toWorkspaceRelative(args.kbDir);
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      return toolError(
+        `Invalid kbDir "${args.kbDir}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+    kbDir = normalized;
+  } else {
+    kbDir = `.ccb/kb/${kbSlug(args.slug ?? args.name ?? 'default')}`;
+  }
+
+  const entries = (args.entries ?? []).map((entry) => ({
+    workspaceRelPath: entry.path,
+    description: entry.description,
+  }));
+  const deletePaths = args.deletePaths ?? [];
+
+  if (
+    entries.length === 0 &&
+    deletePaths.length === 0 &&
+    args.name === undefined &&
+    args.description === undefined
+  ) {
+    return toolError(
+      'Provide at least one entry, deletePaths item, name, or description.',
+    );
+  }
+
+  let result;
+  try {
+    result = await store.upsert({
+      kbDir,
+      ...(args.name !== undefined ? { name: args.name } : {}),
+      ...(args.description !== undefined
+        ? { description: args.description }
+        : {}),
+      entries,
+      deletePaths,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Could not upsert the Knowledge Base.';
+    return toolError(message);
+  }
+
+  host.knowledgeBasesChanged?.(resolved.workspace.name);
+  host.notify(
+    `Updated Knowledge Base '${result.knowledgeBase.name}' (${result.kbDir}, ${result.writtenArtifacts.length} written, ${result.deletedArtifacts.length} deleted)`,
+  );
+
+  if (args.openInUi === true && session.config.mcp.allowUiMutation) {
+    const writtenPathSet = new Set(
+      entries
+        .map((entry) => toWorkspaceRelative(entry.workspaceRelPath))
+        .filter((p): p is string => p !== undefined && p !== ''),
+    );
+    const uiEntries =
+      writtenPathSet.size > 0
+        ? result.knowledgeBase.entries.filter((entry) =>
+            writtenPathSet.has(entry.workspaceRelPath),
+          )
+        : result.knowledgeBase.entries.filter(
+            (entry) => entry.status !== 'missing_target',
+          );
+    if (uiEntries.length > 0) {
+      await prepareSessionTree(session);
+      await session.ensurePathsInTree(
+        uiEntries.map((entry) => entry.workspaceRelPath),
+      );
+      const validated = await session.validateEntries({
+        entries: uiEntries.map((entry) => ({
+          path: entry.workspaceRelPath,
+          mode: 'description' as const,
+          description: entry.description,
+        })),
+      });
+      if (validated.ok) {
+        writeSelection(session, {
+          action: 'replace',
+          mode: 'standalone',
+          files: validated.files.map(toSavedFile),
+          customRoot: validated.customRoot,
+          customRootProvided: true,
+          documentTitle: result.knowledgeBase.name,
+          documentPreamble: result.knowledgeBase.description ?? '',
+          activePresetName: '',
+          activePresetScope: null,
+          activePresetFilePath: null,
+        });
+        host.revealCurated(resolved.workspace.name);
+      }
+    }
+  }
+
+  return toolJson({
+    kbDir: result.kbDir,
+    anchorRoot: result.anchorRoot,
+    name: result.knowledgeBase.name,
+    writtenArtifacts: result.writtenArtifacts,
+    deletedArtifacts: result.deletedArtifacts,
+    entryCount: result.knowledgeBase.entryCount,
+    staleCount: result.knowledgeBase.staleCount,
+    missingCount: result.knowledgeBase.missingCount,
+  });
+}
+
 function bundleSnapshot(
   session: BuilderSession,
   policy: 'active' | 'stateless',
@@ -2508,9 +2927,12 @@ function findSavedPreset(
   );
   return named.length === 1
     ? named[0]
-    : named.find(
-        (preset) => fileDirname(preset.filePath) === '.code-context/presets',
-      );
+    : (named.find(
+        (preset) => fileDirname(preset.filePath) === DEFAULT_PRESETS_DIRECTORY,
+      ) ??
+        named.find(
+          (preset) => fileDirname(preset.filePath) === LEGACY_PRESETS_DIRECTORY,
+        ));
 }
 
 function savedPresetFilePath(

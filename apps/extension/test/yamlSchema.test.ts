@@ -2,15 +2,85 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { serializeKbManifest } from '@ccb/core/knowledgeBase';
 import type { ContextPreset } from '@ccb/core/protocol';
 import { serializeYamlPreset } from '@ccb/core/yamlPreset';
 
 const schemaPath = fileURLToPath(
   new URL('../schemas/ctx-preset.schema.json', import.meta.url),
 );
+const kbSchemaPath = fileURLToPath(
+  new URL('../schemas/kb-manifest.schema.json', import.meta.url),
+);
 const packageJsonPath = fileURLToPath(
   new URL('../package.json', import.meta.url),
 );
+
+interface JsonSchemaNode {
+  type?: string;
+  const?: unknown;
+  minLength?: number;
+  required?: string[];
+  additionalProperties?: boolean;
+  properties?: Record<string, JsonSchemaNode>;
+}
+
+function validateAgainstSchema(
+  value: unknown,
+  schema: JsonSchemaNode,
+): string[] {
+  if (schema.type === 'object') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return ['expected object'];
+    }
+    const record = value as Record<string, unknown>;
+    const errors: string[] = [];
+    for (const key of schema.required ?? []) {
+      if (!(key in record)) {
+        errors.push(`missing ${key}`);
+      }
+    }
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(record)) {
+        if (schema.properties?.[key] === undefined) {
+          errors.push(`extra ${key}`);
+        }
+      }
+    }
+    for (const [key, propertySchema] of Object.entries(
+      schema.properties ?? {},
+    )) {
+      if (key in record) {
+        errors.push(
+          ...validateAgainstSchema(record[key], propertySchema).map(
+            (error) => `${key}: ${error}`,
+          ),
+        );
+      }
+    }
+    return errors;
+  }
+
+  const errors: string[] = [];
+  if (schema.type === 'integer') {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      errors.push('expected integer');
+    }
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string') {
+      errors.push('expected string');
+    } else if (
+      schema.minLength !== undefined &&
+      value.length < schema.minLength
+    ) {
+      errors.push('minLength');
+    }
+  }
+  if (schema.const !== undefined && value !== schema.const) {
+    errors.push('const mismatch');
+  }
+  return errors;
+}
 
 describe('ctx-preset.schema.json', () => {
   it('is valid JSON Schema Draft 07 covering preset properties and modes', () => {
@@ -71,6 +141,10 @@ describe('ctx-preset.schema.json', () => {
     };
     expect(pkg.contributes.yamlValidation).toEqual([
       { fileMatch: '*.ctx.yaml', url: './schemas/ctx-preset.schema.json' },
+      {
+        fileMatch: 'manifest.kb.yaml',
+        url: './schemas/kb-manifest.schema.json',
+      },
     ]);
   });
 
@@ -129,5 +203,90 @@ describe('ctx-preset.schema.json', () => {
       }
       expect(schema.$defs.partEntry.additionalProperties).toBe(false);
     }
+  });
+});
+
+describe('kb-manifest.schema.json', () => {
+  const schema = JSON.parse(
+    readFileSync(kbSchemaPath, 'utf8'),
+  ) as JsonSchemaNode & {
+    $schema: string;
+    additionalProperties: boolean;
+    required: string[];
+    properties: Record<string, JsonSchemaNode>;
+  };
+
+  it('is valid JSON Schema Draft 07 covering Knowledge Base manifest properties', () => {
+    expect(schema.$schema).toBe('http://json-schema.org/draft-07/schema#');
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.required).toEqual(['schemaVersion', 'name']);
+    expect(schema.properties.schemaVersion).toMatchObject({
+      type: 'integer',
+      const: 1,
+    });
+    expect(schema.properties.name).toMatchObject({
+      type: 'string',
+      minLength: 1,
+    });
+    expect(schema.properties.description).toMatchObject({ type: 'string' });
+    expect(schema.properties.targetRoot).toMatchObject({ type: 'string' });
+  });
+
+  it('accepts valid manifests, including optional targetRoot', () => {
+    expect(
+      validateAgainstSchema({ schemaVersion: 1, name: 'Auth & RBAC' }, schema),
+    ).toEqual([]);
+    expect(
+      validateAgainstSchema(
+        {
+          schemaVersion: 1,
+          name: 'Auth & RBAC',
+          description: 'Authentication lifecycle and RBAC enforcement.',
+          targetRoot: 'apps/api',
+        },
+        schema,
+      ),
+    ).toEqual([]);
+    expect(
+      validateAgainstSchema(
+        { schemaVersion: 1, name: 'Root KB', targetRoot: '' },
+        schema,
+      ),
+    ).toEqual([]);
+
+    const serialized = parseYaml(
+      serializeKbManifest({
+        schemaVersion: 1,
+        name: 'Auth & RBAC',
+        description: 'Authentication lifecycle and RBAC enforcement.',
+        targetRoot: 'apps/api',
+      }),
+    );
+    expect(validateAgainstSchema(serialized, schema)).toEqual([]);
+  });
+
+  it('rejects invalid schemaVersion, empty names, and extra properties', () => {
+    expect(
+      validateAgainstSchema({ schemaVersion: 2, name: 'Auth' }, schema),
+    ).toContain('schemaVersion: const mismatch');
+    expect(
+      validateAgainstSchema({ schemaVersion: 1, name: '' }, schema),
+    ).toContain('name: minLength');
+    expect(validateAgainstSchema({ name: 'Auth' }, schema)).toContain(
+      'missing schemaVersion',
+    );
+    expect(validateAgainstSchema({ schemaVersion: 1 }, schema)).toContain(
+      'missing name',
+    );
+    expect(
+      validateAgainstSchema(
+        {
+          schemaVersion: 1,
+          name: 'Auth',
+          updatedAt: '2026-12-23T09:00:00.000Z',
+        },
+        schema,
+      ),
+    ).toContain('extra updatedAt');
   });
 });

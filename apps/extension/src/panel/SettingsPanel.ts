@@ -31,6 +31,7 @@ export interface SettingsPanelDeps {
 const QUICK_ACTION_COMMANDS: Readonly<Record<SettingsQuickActionId, string>> = {
   openEgressLog: 'codeContextBuilder.openEgressLog',
   migrateLegacyPresets: 'codeContextBuilder.migrateLegacyPresets',
+  migrateCodeContextDir: 'codeContextBuilder.migrateCodeContextDir',
   copyMcpConfig: 'codeContextBuilder.copyMcpConfig',
   copyMcpCli: 'codeContextBuilder.copyMcpCliCommand',
   restartMcpServer: 'codeContextBuilder.restartMcpServer',

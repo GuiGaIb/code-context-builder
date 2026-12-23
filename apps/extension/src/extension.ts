@@ -67,7 +67,20 @@ import {
   type WorkspacePreviewPaths,
 } from './panel/SettingsPanel';
 import { ActiveContextTreeProvider } from './sidebar/ActiveContextTreeProvider';
+import { KnowledgeBasesTreeProvider } from './sidebar/KnowledgeBasesTreeProvider';
 import { PresetsTreeProvider } from './sidebar/PresetsTreeProvider';
+import {
+  migrateCodeContextDirCommand,
+  offerLegacyCodeContextDirMigration,
+} from './host/ccbMigrationCommand';
+import {
+  applyKbToActiveContextCommand,
+  loadKbInBuilderCommand,
+  openKbManifestCommand,
+  openKbTargetFileCommand,
+  refreshKnowledgeBasesCommand,
+  type KbCommandTarget,
+} from './host/kbCommands';
 
 const LEGACY_MIGRATION_DISMISSED_KEY =
   'codeContextBuilder.legacyMigrationDismissedFolders';
@@ -75,6 +88,7 @@ const LEGACY_MIGRATION_DISMISSED_KEY =
 export function activate(context: vscode.ExtensionContext): void {
   const activeTreeProvider = new ActiveContextTreeProvider();
   const presetsTreeProvider = new PresetsTreeProvider(context.workspaceState);
+  const knowledgeBasesTreeProvider = new KnowledgeBasesTreeProvider();
   const activeView = vscode.window.createTreeView(
     'codeContextBuilder.activeView',
     {
@@ -89,6 +103,13 @@ export function activate(context: vscode.ExtensionContext): void {
       showCollapseAll: true,
     },
   );
+  const knowledgeBasesView = vscode.window.createTreeView(
+    'codeContextBuilder.knowledgeBasesView',
+    {
+      treeDataProvider: knowledgeBasesTreeProvider,
+      showCollapseAll: true,
+    },
+  );
   const snapshotDiffProvider = new SnapshotDiffContentProvider();
 
   context.subscriptions.push(
@@ -97,8 +118,10 @@ export function activate(context: vscode.ExtensionContext): void {
     startSkillProvisioning(context),
     activeTreeProvider,
     presetsTreeProvider,
+    knowledgeBasesTreeProvider,
     activeView,
     presetsView,
+    knowledgeBasesView,
     snapshotDiffProvider,
     vscode.workspace.registerTextDocumentContentProvider(
       SNAPSHOT_DIFF_SCHEME,
@@ -136,6 +159,37 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'codeContextBuilder.migrateLegacyPresets',
       () => runCommand(() => migrateLegacyPresetsCommand()),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.migrateCodeContextDir',
+      () =>
+        runCommand(async () => {
+          await migrateCodeContextDirCommand();
+        }),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.refreshKnowledgeBases',
+      () => runCommand(() => refreshKnowledgeBasesCommand()),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.loadKbInBuilder',
+      (target?: KbCommandTarget) =>
+        runCommand(() => loadKbInBuilderCommand(context, target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.applyKbToActiveContext',
+      (target?: KbCommandTarget) =>
+        runCommand(() => applyKbToActiveContextCommand(context, target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.openKbManifest',
+      (target?: KbCommandTarget) =>
+        runCommand(() => openKbManifestCommand(target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.openKbTargetFile',
+      (target?: KbCommandTarget) =>
+        runCommand(() => openKbTargetFileCommand(target)),
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.openPresetFile',
@@ -193,6 +247,7 @@ export function activate(context: vscode.ExtensionContext): void {
       runCommand(() => {
         activeTreeProvider.refresh();
         presetsTreeProvider.refresh();
+        knowledgeBasesTreeProvider.refresh();
         return Promise.resolve();
       }),
     ),
@@ -215,6 +270,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new StatusBarController(),
   );
   void offerLegacyPresetMigration(context);
+  void offerLegacyCodeContextDirMigration(context);
 }
 
 export async function deactivate(): Promise<void> {
@@ -489,7 +545,7 @@ async function offerLegacyPresetMigration(
       continue;
     }
     const choice = await vscode.window.showInformationMessage(
-      `Code Context Builder found legacy presets in "${folder.name}" (.vscode/code-context-presets.json). Migrate them to .code-context/presets/*.ctx.yaml?`,
+      `Code Context Builder found legacy presets in "${folder.name}" (.vscode/code-context-presets.json). Migrate them to .ccb/presets/*.ctx.yaml?`,
       'Migrate to .ctx.yaml',
       'Dismiss',
     );

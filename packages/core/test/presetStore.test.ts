@@ -272,17 +272,13 @@ describe('PresetStore', () => {
       customRoot: 'src',
       updatedAt: UPDATED,
     });
-    expect(loaded.presets[1]?.filePath).toBe(
-      '.code-context/presets/api.ctx.yaml',
-    );
+    expect(loaded.presets[1]?.filePath).toBe('.ccb/presets/api.ctx.yaml');
 
     const storedLocal = harness.memento.values.get(
       PRESET_STATE_KEY,
     ) as ContextPreset[];
     expect(storedLocal.map((preset) => preset.scope)).toEqual(['local']);
-    const yamlText = harness.files.entries.get(
-      '.code-context/presets/api.ctx.yaml',
-    );
+    const yamlText = harness.files.entries.get('.ccb/presets/api.ctx.yaml');
     expect(yamlText).toBeDefined();
     expect(
       parseYamlPreset(yamlText ?? '', { scope: 'shared' }).preset?.name,
@@ -317,29 +313,26 @@ describe('PresetStore', () => {
     expect(
       harness.files.entries.has('apps/web/presets/custom-name.ctx.yaml'),
     ).toBe(true);
-    expect(
-      harness.files.entries.has('.code-context/presets/web-auth.ctx.yaml'),
-    ).toBe(false);
+    expect(harness.files.entries.has('.ccb/presets/web-auth.ctx.yaml')).toBe(
+      false,
+    );
     const reloaded = await harness.store.load();
     expect(reloaded.presets[1]?.documentTitle).toBe('Web Auth v2');
   });
 
   it('keeps valid YAML presets when another .ctx.yaml file is malformed and never clobbers malformed files', async () => {
     const harness = store();
-    harness.files.entries.set(
-      '.code-context/presets/auth.ctx.yaml',
-      ':\n  - [invalid',
-    );
+    harness.files.entries.set('.ccb/presets/auth.ctx.yaml', ':\n  - [invalid');
     const loaded = await harness.store.load();
     expect(loaded).toEqual({ presets: [], malformed: true });
 
     await harness.store.save('shared', 'Auth', snapshot);
-    expect(
-      harness.files.entries.get('.code-context/presets/auth.ctx.yaml'),
-    ).toBe(':\n  - [invalid');
-    expect(
-      harness.files.entries.has('.code-context/presets/auth-2.ctx.yaml'),
-    ).toBe(true);
+    expect(harness.files.entries.get('.ccb/presets/auth.ctx.yaml')).toBe(
+      ':\n  - [invalid',
+    );
+    expect(harness.files.entries.has('.ccb/presets/auth-2.ctx.yaml')).toBe(
+      true,
+    );
     const reloaded = await harness.store.load();
     expect(reloaded.malformed).toBe(true);
     expect(reloaded.presets.map((preset) => preset.name)).toEqual(['Auth']);
@@ -353,9 +346,9 @@ describe('PresetStore', () => {
     });
     await harness.store.save('shared', 'Auth', snapshot);
     expect(harness.files.writes).toBe(1);
-    expect(
-      harness.files.entries.get('.code-context/presets/auth.ctx.yaml'),
-    ).toContain('name: Auth');
+    expect(harness.files.entries.get('.ccb/presets/auth.ctx.yaml')).toContain(
+      'name: Auth',
+    );
   });
 
   it('serializes concurrent shared saves and rejects a duplicate name', async () => {

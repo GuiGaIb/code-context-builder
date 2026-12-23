@@ -3,6 +3,13 @@ import * as vscode from 'vscode';
 import { loadWebviewHtml } from './webviewHtml';
 import { recordEgress } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
+import { subscribeKbChanges } from '../host/kbWatcher';
+import {
+  createFolderKnowledgeBaseStore,
+  emitKnowledgeBasesChanged,
+  onDidChangeKnowledgeBases,
+} from '../host/vscodeKbWorkspaceFs';
+import { kbSlug } from '@ccb/core/knowledgeBase';
 import {
   formatByteSize,
   formatTokenEstimate,
@@ -169,6 +176,8 @@ import type {
   RenderedSplitPartPayload,
   WorkspaceScopeOption,
   SavedPresetFile,
+  KnowledgeBaseSummary,
+  SaveDescriptionsToKbPayload,
   WebviewToHostMessage,
 } from '@ccb/core/protocol';
 
@@ -371,6 +380,22 @@ export class ContextBuilderPanel {
     }
   }
 
+  /** Reload Knowledge Bases and push `KNOWLEDGE_BASES_UPDATED` into the open panel. */
+  static knowledgeBasesChanged(folder?: vscode.WorkspaceFolder): void {
+    const current = this.current;
+    if (current === undefined) {
+      return;
+    }
+    if (
+      folder !== undefined &&
+      !current.isUnified() &&
+      !current.matchesScope(folder, false)
+    ) {
+      return;
+    }
+    void current.publishKnowledgeBases();
+  }
+
   static disposeCurrent(): void {
     this.current?.dispose();
   }
@@ -478,6 +503,7 @@ export class ContextBuilderPanel {
   private gitignore: GitignoreEngine = createGitignoreEngine({});
   private config: ExtensionConfig;
   private presets: ContextPreset[] = [];
+  private knowledgeBases: KnowledgeBaseSummary[] = [];
   private customRoot = '';
   private rawSelection: string[] = [];
   private webviewReady = false;
@@ -582,10 +608,19 @@ export class ContextBuilderPanel {
           if (event.affectsConfiguration('codeContextBuilder.presets')) {
             await this.refreshPresets(this.webviewReady);
           }
+          if (event.affectsConfiguration('codeContextBuilder.knowledgeBases')) {
+            await this.publishKnowledgeBases();
+          }
         });
       }),
       onMcpActiveChanged((active) => {
         this.post({ type: 'MCP_STATUS', active });
+      }),
+      subscribeKbChanges(() => {
+        void this.publishKnowledgeBases();
+      }),
+      onDidChangeKnowledgeBases(() => {
+        void this.publishKnowledgeBases();
       }),
     );
     this.readyQueue = this.enqueue(async () => {
@@ -871,6 +906,7 @@ export class ContextBuilderPanel {
     this.textCache.clear();
     await this.rescan();
     await this.refreshPresets(false);
+    await this.loadKnowledgeBases();
     if (this.webviewReady) {
       this.postInit();
     }
@@ -1076,6 +1112,7 @@ export class ContextBuilderPanel {
       case 'READY': {
         this.webviewReady = true;
         await this.refreshPresets(false);
+        await this.loadKnowledgeBases();
         const discovered = await this.discoverGit();
         if (!this.gitObserved || discovered) {
           this.gitAvailable = discovered;
@@ -1190,6 +1227,12 @@ export class ContextBuilderPanel {
       case 'SET_WORKSPACE_SCOPE':
         await this.switchScope(message.scopeId);
         return;
+      case 'REQUEST_KNOWLEDGE_BASES':
+        await this.publishKnowledgeBases();
+        return;
+      case 'SAVE_DESCRIPTIONS_TO_KB':
+        await this.saveDescriptionsToKb(message.payload);
+        return;
       default: {
         const unreachable: never = message;
         return unreachable;
@@ -1219,6 +1262,8 @@ export class ContextBuilderPanel {
       presets: this.presets,
       gitAvailable: this.gitAvailable,
       pathAliasScopes: this.aliasScopes,
+      kbSupported: this.kbSupported(),
+      knowledgeBases: this.knowledgeBases,
       ...this.scopeInitFields(),
     });
     if (restore) {
@@ -2542,7 +2587,7 @@ export class ContextBuilderPanel {
           scope: 'local',
         },
         {
-          label: 'Shared (.code-context/presets/*.ctx.yaml)',
+          label: 'Shared (.ccb/presets/*.ctx.yaml)',
           description: 'Committed with the repository.',
           scope: 'shared',
         },
@@ -2698,6 +2743,126 @@ export class ContextBuilderPanel {
     }
     if (notify && this.webviewReady) {
       this.post({ type: 'PRESETS_UPDATED', presets: this.presets });
+    }
+  }
+
+  private kbSupported(): boolean {
+    return (
+      !this.isUnified() &&
+      (vscode.workspace.workspaceFolders?.length ?? 0) === 1
+    );
+  }
+
+  private async loadKnowledgeBases(): Promise<void> {
+    if (!this.kbSupported()) {
+      this.knowledgeBases = [];
+      return;
+    }
+    const store = createFolderKnowledgeBaseStore(this.folder);
+    this.knowledgeBases = await store.discover(
+      this.config.knowledgeBases.globs,
+    );
+  }
+
+  private async publishKnowledgeBases(): Promise<void> {
+    await this.loadKnowledgeBases();
+    if (!this.webviewReady) {
+      return;
+    }
+    this.post({
+      type: 'KNOWLEDGE_BASES_UPDATED',
+      kbSupported: this.kbSupported(),
+      knowledgeBases: this.knowledgeBases,
+    });
+  }
+
+  private async saveDescriptionsToKb(
+    payload: SaveDescriptionsToKbPayload,
+  ): Promise<void> {
+    if (!this.kbSupported()) {
+      this.post({
+        type: 'HOST_ERROR',
+        message: 'Knowledge Bases require a single-folder workspace in v0.6.0.',
+      });
+      return;
+    }
+    if (payload.entries.length === 0) {
+      this.post({
+        type: 'TOAST_INFO',
+        message: 'Select at least one file with a custom description.',
+      });
+      return;
+    }
+
+    const store = createFolderKnowledgeBaseStore(this.folder);
+    let kbDir: string;
+    let name: string | undefined;
+    let description: string | undefined;
+
+    if (payload.createNew === true) {
+      name = payload.name.trim();
+      if (name === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: 'Enter a Knowledge Base name.',
+        });
+        return;
+      }
+      const slug = kbSlug(payload.slug ?? name);
+      kbDir =
+        payload.kbDir !== undefined && payload.kbDir.trim() !== ''
+          ? (toWorkspaceRelative(payload.kbDir) ?? '')
+          : `.ccb/kb/${slug}`;
+      if (kbDir === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Invalid Knowledge Base directory "${payload.kbDir ?? ''}".`,
+        });
+        return;
+      }
+      const existing = await store.get(kbDir);
+      if (existing !== undefined) {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Knowledge Base already exists at ${kbDir}. Choose Update Existing KB or a different directory.`,
+        });
+        return;
+      }
+      description = payload.description;
+    } else {
+      const normalized = toWorkspaceRelative(payload.kbDir);
+      if (normalized === undefined || normalized === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Invalid Knowledge Base directory "${payload.kbDir}".`,
+        });
+        return;
+      }
+      kbDir = normalized;
+    }
+
+    try {
+      const result = await store.upsert({
+        kbDir,
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        entries: payload.entries,
+      });
+      await this.publishKnowledgeBases();
+      emitKnowledgeBasesChanged();
+      const writtenCount = payload.entries.length;
+      this.post({
+        type: 'TOAST_INFO',
+        message: `Saved ${writtenCount} description(s) to Knowledge Base "${result.knowledgeBase.name}" (${result.kbDir}).`,
+      });
+    } catch (error) {
+      this.post({
+        type: 'HOST_ERROR',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Could not save descriptions to the Knowledge Base.',
+      });
     }
   }
 
@@ -3256,9 +3421,58 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
       return typeof value.scopeId === 'string' && value.scopeId.trim() !== ''
         ? { type: 'SET_WORKSPACE_SCOPE', scopeId: value.scopeId }
         : undefined;
+    case 'REQUEST_KNOWLEDGE_BASES':
+      return { type: 'REQUEST_KNOWLEDGE_BASES' };
+    case 'SAVE_DESCRIPTIONS_TO_KB': {
+      const payload = parseSaveDescriptionsToKbPayload(value.payload);
+      return payload === undefined
+        ? undefined
+        : { type: 'SAVE_DESCRIPTIONS_TO_KB', payload };
+    }
     default:
       return undefined;
   }
+}
+
+function parseSaveDescriptionsToKbPayload(
+  value: unknown,
+): SaveDescriptionsToKbPayload | undefined {
+  if (!isRecord(value) || !Array.isArray(value.entries)) {
+    return undefined;
+  }
+  const entries: SaveDescriptionsToKbPayload['entries'] = [];
+  for (const raw of value.entries) {
+    if (
+      !isRecord(raw) ||
+      typeof raw.workspaceRelPath !== 'string' ||
+      typeof raw.description !== 'string'
+    ) {
+      return undefined;
+    }
+    entries.push({
+      workspaceRelPath: raw.workspaceRelPath,
+      description: raw.description,
+    });
+  }
+  if (value.createNew === true) {
+    if (typeof value.name !== 'string') {
+      return undefined;
+    }
+    return {
+      createNew: true,
+      name: value.name,
+      entries,
+      ...(typeof value.slug === 'string' ? { slug: value.slug } : {}),
+      ...(typeof value.kbDir === 'string' ? { kbDir: value.kbDir } : {}),
+      ...(typeof value.description === 'string'
+        ? { description: value.description }
+        : {}),
+    };
+  }
+  if (typeof value.kbDir !== 'string') {
+    return undefined;
+  }
+  return { createNew: false, kbDir: value.kbDir, entries };
 }
 
 function parseCrystallizeMessage(

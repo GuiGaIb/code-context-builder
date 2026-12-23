@@ -17,6 +17,7 @@ import type {
   FileOutlineRequestItem,
   PresetScope,
   PresetSnapshot,
+  SaveDescriptionsToKbPayload,
 } from '@ccb/core/protocol';
 import { post } from '../vscode';
 import { isHostMessage } from './hostMessage';
@@ -68,6 +69,8 @@ export interface BuilderApi {
   migrateLegacyPresets: () => void;
   setWorkspaceScope: (scopeId: string) => void;
   openSettings: () => void;
+  requestKnowledgeBases: () => void;
+  saveDescriptionsToKb: (payload: SaveDescriptionsToKbPayload) => void;
 }
 
 export function useBuilder(): BuilderApi {
@@ -564,6 +567,17 @@ export function useBuilder(): BuilderApi {
     post({ type: 'OPEN_SETTINGS_UI' });
   }, []);
 
+  const requestKnowledgeBases = useCallback(() => {
+    post({ type: 'REQUEST_KNOWLEDGE_BASES' });
+  }, []);
+
+  const saveDescriptionsToKb = useCallback(
+    (payload: SaveDescriptionsToKbPayload) => {
+      post({ type: 'SAVE_DESCRIPTIONS_TO_KB', payload });
+    },
+    [],
+  );
+
   return {
     state,
     dispatch,
@@ -587,6 +601,8 @@ export function useBuilder(): BuilderApi {
     migrateLegacyPresets,
     setWorkspaceScope,
     openSettings,
+    requestKnowledgeBases,
+    saveDescriptionsToKb,
   };
 }
 

@@ -1203,3 +1203,154 @@ button.shield-badge:hover:not(:disabled) {
 .popover-footer-btn:hover {
   background: var(--vscode-list-hoverBackground);
 }
+
+.kb-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(
+    in srgb,
+    var(--vscode-editor-background) 35%,
+    rgba(0, 0, 0, 0.45)
+  );
+}
+
+.kb-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: min(80vh, 720px);
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-foreground);
+  border: 1px solid var(--vscode-focusBorder, var(--vscode-panel-border));
+  border-radius: 4px;
+  box-shadow: 0 8px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.4));
+}
+
+.kb-modal:focus {
+  outline: none;
+}
+
+.kb-modal-header,
+.kb-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.kb-modal-header {
+  border-bottom: 1px solid
+    var(--vscode-contrastBorder, var(--vscode-panel-border));
+}
+
+.kb-modal-header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.kb-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow: auto;
+}
+
+.kb-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kb-modal-field > span,
+.kb-modal-target legend {
+  font-size: 0.88em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.kb-modal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 280px;
+  overflow: auto;
+}
+
+.kb-modal-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
+  border-radius: 2px;
+}
+
+.kb-modal-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.kb-modal-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+
+.kb-modal-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kb-modal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kb-modal-target {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
+}
+
+.kb-modal-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kb-modal-footer {
+  border-top: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
+}
+
+.kb-modal-summary {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+}
+
+.kb-modal-actions {
+  display: flex;
+  gap: 6px;
+}

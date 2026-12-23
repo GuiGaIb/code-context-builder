@@ -1,4 +1,5 @@
 export * from './boundedCache';
+export * from './ccbDirectoryMigration';
 export * from './codePeek';
 export * from './concurrency';
 export * from './config';
@@ -9,6 +10,7 @@ export * from './globPreview';
 export * from './globResolver';
 export * from './guards';
 export * from './importScanner';
+export * from './knowledgeBase';
 export * from './markdownGenerator';
 export * from './multiRootPaths';
 export * from './nameScrubber';

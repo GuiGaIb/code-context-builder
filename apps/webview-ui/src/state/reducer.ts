@@ -65,6 +65,7 @@ import type {
   CuratedSelectionPayload,
   ExtensionConfig,
   HostToWebviewMessage,
+  KnowledgeBaseSummary,
   PresetMode,
   PresetScope,
   SavedPresetFile,
@@ -156,6 +157,10 @@ export interface BuilderState {
   activeWorkspaceScopeId: string;
   /** tsconfig/jsconfig path aliases for feature auto-pack. */
   pathAliasScopes: readonly PathAliasScope[];
+  /** False when Knowledge Bases are unavailable (multi-root workspaces in v0.6.0). */
+  kbSupported: boolean;
+  /** Discovered Knowledge Bases for the active single-folder workspace. */
+  knowledgeBases: KnowledgeBaseSummary[];
 }
 
 export type BuilderAction =
@@ -214,7 +219,12 @@ export type BuilderAction =
   | { type: 'dismiss-toast' }
   | { type: 'clear-copied' }
   | { type: 'clear-saved' }
-  | { type: 'clear-missing-presets' };
+  | { type: 'clear-missing-presets' }
+  | {
+      type: 'APPLY_KB_DESCRIPTIONS';
+      entries: readonly { workspaceRelPath: string; description: string }[];
+      addUnselected: boolean;
+    };
 
 const EMPTY_TREE: WorkspaceTreeNode = {
   name: '',
@@ -258,6 +268,8 @@ export const initialState: BuilderState = {
   workspaceScopes: [],
   activeWorkspaceScopeId: 'all',
   pathAliasScopes: [],
+  kbSupported: true,
+  knowledgeBases: [],
 };
 
 export function reducer(
@@ -465,6 +477,8 @@ export function reducer(
       return { ...state, copied: false };
     case 'clear-saved':
       return { ...state, saved: false };
+    case 'APPLY_KB_DESCRIPTIONS':
+      return applyKbDescriptions(state, action.entries, action.addUnselected);
     default: {
       const unreachable: never = action;
       return unreachable;
@@ -565,6 +579,18 @@ function reduceHost(
         ...(message.activeWorkspaceScopeId !== undefined
           ? { activeWorkspaceScopeId: message.activeWorkspaceScopeId }
           : {}),
+        ...(message.kbSupported !== undefined
+          ? { kbSupported: message.kbSupported }
+          : {}),
+        ...(message.knowledgeBases !== undefined
+          ? { knowledgeBases: message.knowledgeBases }
+          : {}),
+      };
+    case 'KNOWLEDGE_BASES_UPDATED':
+      return {
+        ...state,
+        kbSupported: message.kbSupported,
+        knowledgeBases: message.knowledgeBases,
       };
     case 'PRESET_OVERWRITTEN':
       return { ...state, missingPresetPaths: [] };
@@ -636,6 +662,8 @@ function applyInit(
     workspaceScopes: message.workspaceScopes ?? [],
     activeWorkspaceScopeId: message.activeWorkspaceScopeId ?? 'all',
     pathAliasScopes: message.pathAliasScopes ?? state.pathAliasScopes,
+    kbSupported: message.kbSupported !== false,
+    knowledgeBases: message.knowledgeBases ?? [],
     ...(resetSession
       ? {
           presetMode: 'standalone' as const,
@@ -1952,6 +1980,82 @@ function selectVisible(state: BuilderState): BuilderState {
     state.filter,
   );
   return addPaths(state, selectAllVisible(rows));
+}
+
+function applyKbDescriptions(
+  state: BuilderState,
+  entries: readonly { workspaceRelPath: string; description: string }[],
+  addUnselected: boolean,
+): BuilderState {
+  const selected = new Set(
+    state.files.map((file) => file.draft.workspaceRelPath),
+  );
+  const overlay = new Map<string, string>();
+  const toAdd: string[] = [];
+
+  for (const entry of entries) {
+    const path = entry.workspaceRelPath;
+    const description = entry.description.trim();
+    if (path === '' || description === '') {
+      continue;
+    }
+    if (selected.has(path)) {
+      overlay.set(path, description);
+      continue;
+    }
+    if (!addUnselected) {
+      continue;
+    }
+    const node = findTreeNode(state.tree, path);
+    if (
+      node === undefined ||
+      node.kind !== 'file' ||
+      !isInsideCustomRoot(node.workspaceRelPath, state.customRoot)
+    ) {
+      continue;
+    }
+    overlay.set(node.workspaceRelPath, description);
+    toAdd.push(node.workspaceRelPath);
+  }
+
+  if (overlay.size === 0) {
+    return state;
+  }
+
+  const withSelection = toAdd.length > 0 ? addPaths(state, toAdd) : state;
+  const limits = limitsFromConfig(withSelection.config);
+  let applied = 0;
+  const files = withSelection.files.map((file) => {
+    const description = overlay.get(file.draft.workspaceRelPath);
+    if (description === undefined) {
+      return file;
+    }
+    let draft = file.draft;
+    if (draft.mode !== 'description') {
+      draft = setMode(
+        draft,
+        'description',
+        withSelection.customRoot,
+        withSelection.gitAvailable,
+      );
+    }
+    draft = setDescription(draft, description);
+    applied += 1;
+    return {
+      ...file,
+      draft: syncSizeAck(draft, limits),
+    };
+  });
+
+  if (applied === 0) {
+    return state;
+  }
+
+  return {
+    ...withSelection,
+    files,
+    toast: `Applied ${applied} Knowledge Base summar${applied === 1 ? 'y' : 'ies'}.`,
+  };
 }
 
 function toggleFile(state: BuilderState, path: string): BuilderState {

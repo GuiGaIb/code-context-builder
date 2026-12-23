@@ -15,6 +15,12 @@ import {
 } from '../host/compositeWorkspaceFs';
 import { resolveSnapshotHostFolder } from '../host/unifiedPresetStore';
 import { subscribeCtxYamlChanges } from '../host/ctxYamlWatcher';
+import { subscribeKbChanges } from '../host/kbWatcher';
+import {
+  createFolderKnowledgeBaseStore,
+  emitKnowledgeBasesChanged,
+} from '../host/vscodeKbWorkspaceFs';
+import type { KnowledgeBaseStore } from '@ccb/node-core/knowledgeBaseStore';
 import { recordEgress as writeEgressRecord } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
 import type { EgressRecordInput } from '@ccb/node-core/egressLog';
@@ -101,6 +107,7 @@ class McpController implements vscode.Disposable {
         void this.enqueue(() => this.sync(false));
       }),
       this.watchYamlPresets(),
+      this.watchKnowledgeBases(),
     );
     void this.enqueue(() => this.sync(false));
   }
@@ -115,6 +122,13 @@ class McpController implements vscode.Disposable {
         workspaceFolderKey(folder.uri),
       )?.presetStore.invalidate();
       getBuilderSession(MULTI_ROOT_SESSION_KEY)?.presetStore.invalidate();
+    });
+  }
+
+  private watchKnowledgeBases(): vscode.Disposable {
+    return subscribeKbChanges(() => {
+      emitKnowledgeBasesChanged();
+      ContextBuilderPanel.knowledgeBasesChanged();
     });
   }
 
@@ -288,6 +302,7 @@ class McpController implements vscode.Disposable {
 
 class ExtensionMcpHost implements McpToolHost {
   private config: ExtensionConfig;
+  private readonly kbStores = new Map<string, KnowledgeBaseStore>();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.config = readExtensionConfig();
@@ -295,6 +310,7 @@ class ExtensionMcpHost implements McpToolHost {
 
   applyConfig(config: ExtensionConfig): void {
     this.config = config;
+    this.kbStores.clear();
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       getBuilderSession(workspaceFolderKey(folder.uri))?.setConfig(config);
     }
@@ -360,9 +376,40 @@ class ExtensionMcpHost implements McpToolHost {
     emitPresetsChanged();
   }
 
+  knowledgeBasesChanged(name: string): void {
+    emitKnowledgeBasesChanged();
+    if (name === MULTI_ROOT_SCOPE_ID) {
+      ContextBuilderPanel.knowledgeBasesChanged();
+      return;
+    }
+    const folder = findFolder(name);
+    ContextBuilderPanel.knowledgeBasesChanged(folder);
+  }
+
+  kbStoreFor(workspaceName: string): KnowledgeBaseStore | undefined {
+    if ((vscode.workspace.workspaceFolders ?? []).length !== 1) {
+      return undefined;
+    }
+    if (workspaceName === MULTI_ROOT_SCOPE_ID) {
+      return undefined;
+    }
+    const folder = findFolder(workspaceName);
+    if (folder === undefined) {
+      return undefined;
+    }
+    const key = workspaceFolderKey(folder.uri);
+    const existing = this.kbStores.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const created = createFolderKnowledgeBaseStore(folder);
+    this.kbStores.set(key, created);
+    return created;
+  }
+
   async confirmDiskMutation(
     workspaceName: string,
-    _actionLabel: string,
+    actionLabel: string,
   ): Promise<boolean> {
     if (
       this.context.workspaceState.get<boolean>(MCP_MUTATION_APPROVED_KEY) ===
@@ -371,7 +418,7 @@ class ExtensionMcpHost implements McpToolHost {
       return true;
     }
     const choice = await vscode.window.showWarningMessage(
-      `Allow MCP agent to write presets and snapshots in workspace '${workspaceName}'?`,
+      `Allow MCP agent to run ${actionLabel} in workspace '${workspaceName}'?`,
       { modal: true },
       'Allow for Workspace',
       'Allow Once',

@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
 import * as vscode from 'vscode';
-import { DEFAULT_PRESETS_DIRECTORY } from '@ccb/core/config';
+import {
+  DEFAULT_PRESETS_DIRECTORY,
+  LEGACY_PRESETS_DIRECTORY,
+} from '@ccb/core/config';
 import {
   fileDirname,
   isGitInternalPath,
@@ -125,6 +128,11 @@ function sharedYamlPresetFiles(
       for (const dir of readExtensionConfig().presets.directories) {
         await collectYamlInDirectory(folder, dir, discovered);
       }
+      await collectYamlInDirectory(
+        folder,
+        LEGACY_PRESETS_DIRECTORY,
+        discovered,
+      );
       cachedPaths = [...discovered];
       return cachedPaths;
     },

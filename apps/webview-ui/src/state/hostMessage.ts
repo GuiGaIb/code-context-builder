@@ -22,6 +22,7 @@ const HOST_TYPES: Record<HostToWebviewMessage['type'], true> = {
   MCP_STATUS: true,
   FOCUS_ISSUES: true,
   SESSION_META: true,
+  KNOWLEDGE_BASES_UPDATED: true,
   PRESET_OVERWRITTEN: true,
   GIT_STATE_CHANGED: true,
 };

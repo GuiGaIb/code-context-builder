@@ -101,6 +101,15 @@ const QUICK_ACTION_ROWS: readonly QuickActionRowDef[] = [
     action: 'migrateLegacyPresets',
   },
   {
+    category: 'presets',
+    title: 'Legacy .code-context/ Folder',
+    description:
+      'Move presets and snapshots from .code-context/ into .ccb/presets and .ccb/snapshots.',
+    buttonLabel: 'Move Legacy .code-context/ Files to .ccb/...',
+    icon: 'codicon-folder-opened',
+    action: 'migrateCodeContextDir',
+  },
+  {
     category: 'mcp',
     title: 'IDE MCP JSON Config',
     description:

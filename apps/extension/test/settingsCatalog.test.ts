@@ -21,6 +21,7 @@ interface PackageJsonShape {
           type?: string;
           enum?: string[];
           scope?: string;
+          default?: unknown;
         }
       >;
     };
@@ -104,10 +105,30 @@ describe('SETTINGS_CATALOG parity with package.json', () => {
         (entry) => entry.when === 'view == codeContextBuilder.presetsView',
       ),
     ).toHaveLength(1);
-    expect(settings).toHaveLength(2);
+    expect(
+      settings.filter(
+        (entry) =>
+          entry.when === 'view == codeContextBuilder.knowledgeBasesView',
+      ),
+    ).toHaveLength(1);
+    expect(settings).toHaveLength(3);
   });
 
-  it('bumps extension version to 0.5.2', () => {
-    expect(pkg.version).toBe('0.5.2');
+  it('includes Knowledge Base discovery and .ccb/ preset defaults', () => {
+    expect(SETTINGS_CATALOG_BY_KEY.has('knowledgeBases.globs')).toBe(true);
+    expect(props['codeContextBuilder.knowledgeBases.globs']).toMatchObject({
+      type: 'array',
+      default: ['.ccb/kb/*', '**/.ccb/kb/*'],
+    });
+    expect(props['codeContextBuilder.presets.directories']).toMatchObject({
+      default: ['.ccb/presets'],
+    });
+    expect(props['codeContextBuilder.snapshots.directory']).toMatchObject({
+      default: '.ccb/snapshots',
+    });
+  });
+
+  it('bumps extension version to 0.6.0', () => {
+    expect(pkg.version).toBe('0.6.0');
   });
 });

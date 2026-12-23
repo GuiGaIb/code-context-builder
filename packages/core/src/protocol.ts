@@ -6,7 +6,7 @@ import type { OutputFormat, OutputMode, TreeStyle } from './types';
 /** Why the webview is reading file text. Diff may exceed the per-file hard limit, up to 25 MB. */
 export type ContentReadPurpose = 'full' | 'diff' | 'peek';
 
-/** How MCP disk writes are confirmed after `allowPresetMutation` is on. */
+/** How MCP disk writes (presets, snapshots, and Knowledge Bases) are confirmed after `allowPresetMutation` is on. */
 export type PresetMutationPolicy = 'prompt' | 'always' | 'never';
 
 /** Built-in secret rules. `strict` adds generic credential-assignment masking. */
@@ -16,9 +16,11 @@ export type RedactStrictness = 'standard' | 'strict';
 export interface McpSettings {
   enabled: boolean;
   allowUiMutation: boolean;
+  /** Governs MCP workspace disk writes across Presets, Snapshots, and Knowledge Bases. */
   allowPresetMutation: boolean;
   /**
    * Applies only when `allowPresetMutation` is true.
+   * Governs MCP workspace disk writes across Presets, Snapshots, and Knowledge Bases.
    * `prompt` asks once per denial until the workspace is approved.
    */
   presetMutationPolicy: PresetMutationPolicy;
@@ -44,6 +46,11 @@ export interface PresetSettings {
 /** Workspace-relative directory for crystallized context snapshots. */
 export interface SnapshotSettings {
   directory: string;
+}
+
+/** Workspace-relative directory globs searched for Knowledge Bases (`manifest.kb.yaml`). */
+export interface KnowledgeBaseSettings {
+  globs: string[];
 }
 
 /** Automatic IDE slash-command and skill provisioning. */
@@ -78,6 +85,7 @@ export interface ExtensionConfig {
   egressLog: EgressLogSettings;
   presets: PresetSettings;
   snapshots: SnapshotSettings;
+  knowledgeBases: KnowledgeBaseSettings;
   skills: SkillsSettings;
 }
 
@@ -513,6 +521,54 @@ export interface BatchExportSplitPayload extends ExportRenderMeta {
   parts: RenderedSplitPartPayload[];
 }
 
+export type KbEntryStatus = 'fresh' | 'stale' | 'missing_target';
+
+export interface KbEntrySummary {
+  targetPath: string;
+  workspaceRelPath: string;
+  artifactRelPath: string;
+  description: string;
+  status: KbEntryStatus;
+  sourceBytes?: number;
+  currentBytes?: number;
+  updatedAt?: string;
+}
+
+export interface KnowledgeBaseSummary {
+  id: string;
+  slug: string;
+  kbDir: string;
+  anchorRoot: string;
+  name: string;
+  description?: string;
+  entryCount: number;
+  staleCount: number;
+  missingCount: number;
+  entries: KbEntrySummary[];
+  malformed?: boolean;
+}
+
+export interface SaveDescriptionsToKbEntry {
+  workspaceRelPath: string;
+  description: string;
+}
+
+export type SaveDescriptionsToKbPayload = (
+  | {
+      createNew?: false;
+      kbDir: string;
+    }
+  | {
+      createNew: true;
+      name: string;
+      slug?: string;
+      kbDir?: string;
+      description?: string;
+    }
+) & {
+  entries: SaveDescriptionsToKbEntry[];
+};
+
 export type WebviewToHostMessage =
   | { type: 'READY' }
   | { type: 'SET_CUSTOM_ROOT'; workspaceRelDir: string }
@@ -583,7 +639,12 @@ export type WebviewToHostMessage =
   | { type: 'BATCH_EXPORT_SPLIT'; payload: BatchExportSplitPayload }
   | { type: 'MIGRATE_LEGACY_PRESETS' }
   | { type: 'SET_WORKSPACE_SCOPE'; scopeId: string }
-  | { type: 'OPEN_SETTINGS_UI' };
+  | { type: 'OPEN_SETTINGS_UI' }
+  | { type: 'REQUEST_KNOWLEDGE_BASES' }
+  | {
+      type: 'SAVE_DESCRIPTIONS_TO_KB';
+      payload: SaveDescriptionsToKbPayload;
+    };
 
 export type HostToWebviewMessage =
   | {
@@ -603,6 +664,10 @@ export type HostToWebviewMessage =
       activeWorkspaceScopeId?: string;
       /** tsconfig path aliases used by feature auto-pack. */
       pathAliasScopes?: PathAliasScope[];
+      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces in v0.6.0). */
+      kbSupported?: boolean;
+      /** Discovered Knowledge Bases for the active single-folder workspace. */
+      knowledgeBases?: KnowledgeBaseSummary[];
     }
   | { type: 'CONFIG_UPDATED'; config: ExtensionConfig }
   | {
@@ -672,6 +737,15 @@ export type HostToWebviewMessage =
       /** Replaces the scope list when workspace folders are added or removed. */
       workspaceScopes?: WorkspaceScopeOption[];
       activeWorkspaceScopeId?: string;
+      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces in v0.6.0). */
+      kbSupported?: boolean;
+      /** Updated Knowledge Bases when workspace scope changes. */
+      knowledgeBases?: KnowledgeBaseSummary[];
+    }
+  | {
+      type: 'KNOWLEDGE_BASES_UPDATED';
+      kbSupported: boolean;
+      knowledgeBases: KnowledgeBaseSummary[];
     }
   | { type: 'PRESET_OVERWRITTEN' }
   | { type: 'GIT_STATE_CHANGED' };

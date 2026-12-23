@@ -30,7 +30,11 @@ export const SETTINGS_CATEGORIES: readonly SettingsCategoryMeta[] = [
   { id: 'general', label: 'General & Output', icon: 'codicon-settings-gear' },
   { id: 'limits', label: 'Size Limits', icon: 'codicon-dashboard' },
   { id: 'security', label: 'Security & Privacy', icon: 'codicon-shield' },
-  { id: 'presets', label: 'Presets & Snapshots', icon: 'codicon-bookmark' },
+  {
+    id: 'presets',
+    label: 'Presets, Snapshots & KBs',
+    icon: 'codicon-bookmark',
+  },
   { id: 'mcp', label: 'MCP & Agent Skills', icon: 'codicon-plug' },
 ];
 
@@ -296,7 +300,7 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     isRestrictedInUntrusted: true,
   },
 
-  // Presets & Snapshots
+  // Presets, Snapshots & KBs
   {
     key: 'presets.directories',
     fullId: 'codeContextBuilder.presets.directories',
@@ -308,7 +312,7 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     control: 'directoryList',
     isMachineScoped: false,
     isRestrictedInUntrusted: false,
-    keyPlaceholder: '.code-context/presets',
+    keyPlaceholder: '.ccb/presets',
   },
   {
     key: 'snapshots.directory',
@@ -321,6 +325,19 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     control: 'string',
     isMachineScoped: false,
     isRestrictedInUntrusted: false,
+  },
+  {
+    key: 'knowledgeBases.globs',
+    fullId: 'codeContextBuilder.knowledgeBases.globs',
+    category: 'presets',
+    groupTitle: 'Knowledge Bases',
+    title: 'Knowledge Base Discovery Globs',
+    description:
+      'Workspace-relative directory globs searched for Knowledge Bases containing manifest.kb.yaml (single-folder workspaces).',
+    control: 'directoryList',
+    isMachineScoped: false,
+    isRestrictedInUntrusted: false,
+    keyPlaceholder: '.ccb/kb/*',
   },
 
   // MCP & Agent Skills
@@ -365,9 +382,9 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     fullId: 'codeContextBuilder.mcp.allowPresetMutation',
     category: 'mcp',
     groupTitle: 'Agent Permissions',
-    title: 'Allow AI Preset & Snapshot Writes',
+    title: 'Allow AI Preset, Snapshot & KB Writes',
     description:
-      'Allow AI tools to save presets (*.ctx.yaml or workspace state) and crystallize snapshots. When off, writes are always denied.',
+      'Allow AI tools to save presets (*.ctx.yaml or workspace state), crystallize snapshots, and upsert Knowledge Bases (.ccb/kb/). When off, writes are always denied.',
     control: 'boolean',
     isMachineScoped: true,
     isRestrictedInUntrusted: true,
@@ -377,9 +394,9 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     fullId: 'codeContextBuilder.mcp.presetMutationPolicy',
     category: 'mcp',
     groupTitle: 'Agent Permissions',
-    title: 'Preset Write Confirmation Policy',
+    title: 'Preset, Snapshot & KB Write Policy',
     description:
-      'How MCP preset and snapshot writes are confirmed when writes are allowed (prompt, always, or never).',
+      'How MCP writes to Presets, Snapshots & Knowledge Bases are confirmed when writes are allowed (prompt, always, or never).',
     control: 'enum',
     enumOptions: [
       { value: 'prompt', label: 'Prompt (Ask before writing)' },
@@ -396,7 +413,7 @@ export const SETTINGS_CATALOG: readonly SettingCatalogEntry[] = [
     groupTitle: 'Agent Skills & Slash Commands',
     title: 'Auto-Install Cursor Slash Commands',
     description:
-      'Keep user-global Cursor slash commands (~/.cursor/commands/ccb-curate.md and ccb-preset.md) up to date on startup.',
+      'Keep user-global Cursor slash commands (~/.cursor/commands/ccb-curate.md, ccb-preset.md, ccb-curate-kb.md, and ccb-skill.md) up to date on startup.',
     control: 'boolean',
     isMachineScoped: true,
     isRestrictedInUntrusted: false,

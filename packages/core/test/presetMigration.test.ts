@@ -99,7 +99,7 @@ describe('migrateLegacyJsonPresets', () => {
       migrated: [
         {
           name: 'Auth Flow',
-          filePath: '.code-context/presets/auth-flow.ctx.yaml',
+          filePath: '.ccb/presets/auth-flow.ctx.yaml',
         },
       ],
       skipped: [],
@@ -107,13 +107,11 @@ describe('migrateLegacyJsonPresets', () => {
       deletedLegacy: false,
     });
 
-    const written = harness.yamlFiles.get(
-      '.code-context/presets/auth-flow.ctx.yaml',
-    );
+    const written = harness.yamlFiles.get('.ccb/presets/auth-flow.ctx.yaml');
     expect(written).toBeDefined();
     const parsed = parseYamlPreset(written ?? '', {
       scope: 'shared',
-      filePath: '.code-context/presets/auth-flow.ctx.yaml',
+      filePath: '.ccb/presets/auth-flow.ctx.yaml',
     });
     expect(parsed.malformed).toBe(false);
     expect(parsed.preset).toMatchObject({
@@ -150,7 +148,7 @@ describe('migrateLegacyJsonPresets', () => {
     const existingYaml =
       'version: 1\nname: Existing Preset\nmode: standalone\ncustomRoot: ""\ndocumentTitle: Hand Edited\nfiles: []\n';
     const harness = memoryMigrationAccess(legacy, {
-      '.code-context/presets/existing-preset.ctx.yaml': existingYaml,
+      '.ccb/presets/existing-preset.ctx.yaml': existingYaml,
     });
 
     const result = await migrateLegacyJsonPresets(harness.access, {
@@ -161,17 +159,17 @@ describe('migrateLegacyJsonPresets', () => {
     expect(result.migrated).toEqual([
       {
         name: 'New Preset',
-        filePath: '.code-context/presets/new-preset.ctx.yaml',
+        filePath: '.ccb/presets/new-preset.ctx.yaml',
       },
     ]);
     expect(result.skipped).toHaveLength(1);
     expect(result.skipped[0]?.filePath).toBe(
-      '.code-context/presets/existing-preset.ctx.yaml',
+      '.ccb/presets/existing-preset.ctx.yaml',
     );
     expect(result.deletedLegacy).toBe(false);
-    expect(
-      harness.yamlFiles.get('.code-context/presets/existing-preset.ctx.yaml'),
-    ).toBe(existingYaml);
+    expect(harness.yamlFiles.get('.ccb/presets/existing-preset.ctx.yaml')).toBe(
+      existingYaml,
+    );
     expect(harness.deletedLegacy()).toBe(false);
   });
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0] - 2026-12-23
+
+### Added
+
+- **Knowledge Bases (`.ccb/kb/<slug>/`)**: Reusable Markdown summaries live beside `manifest.kb.yaml`, validated by `schemas/kb-manifest.schema.json`. Each `<targetPath>.kb.md` stores YAML frontmatter (`schemaVersion`, `targetPath`, `sourceSha256`, `sourceBytes`, `updatedAt`) and a high-density summary body. SHA-256 of the current source file marks entries **Fresh**, **Stale**, or **Missing**.
+- **Nx / monorepo sub-project KBs**: A Knowledge Base at `apps/app-a/.ccb/kb/<slug>/` stores portable `targetPath` values relative to that sub-project. Custom folders outside `.ccb/kb/*` can set `targetRoot`. Discovery defaults to `.ccb/kb/*` and `**/.ccb/kb/*` (`codeContextBuilder.knowledgeBases.globs`) and still walks gitignored `.ccb/` directories.
+- **Knowledge Bases Sidebar & Builder flows**: The Activity Bar **Knowledge Bases** view lists KBs, stale/missing counts, and opens `.kb.md` files. Inline actions load a KB into the Builder, apply summaries to Active Context, or open the manifest / target source file. The Builder header **KB ▾** menu adds **Apply KB Summaries...** (stale badges and token-savings preview) and **Save Descriptions to KB...**. Applying a KB hydrates Active Context by value (`mode: 'description'` plus the Markdown body).
+- **MCP Knowledge Base tools & prompts**: `list_knowledge_bases` reports discovery and SHA-256 drift. `upsert_knowledge_base` writes manifests and `.kb.md` artifacts under the same `mcp.allowPresetMutation` / `mcp.presetMutationPolicy` gate as presets and snapshots. Prompt `curate-kb` drafts 4-bullet summaries for review.
+- **Agent skills `/ccb-curate-kb` and `/ccb-skill`**: Workspace install and Cursor user-command sync now include `/ccb-curate-kb` (stage summaries, persist only when asked) and `/ccb-skill` (scaffold a custom workflow skill without overwriting installer-managed CCB files).
+- **`.ccb/` directory consolidation**: New presets and snapshots default to `.ccb/presets` and `.ccb/snapshots`. **`Code Context: Move Legacy .code-context Folder to .ccb`**, a Settings action, a Sidebar warning row, and a dismissible startup prompt migrate legacy `.code-context/` artifacts without overwriting files already in `.ccb/`.
+
+### Changed
+
+- Knowledge Bases are **single-folder workspaces only** in v0.6.0. Multi-root windows show an informational Sidebar node, disable the Builder **KB** menu, and return a clear MCP error from `list_knowledge_bases` and `upsert_knowledge_base`.
+- Legacy `.code-context/presets/*.ctx.yaml` and `.code-context/snapshots/` remain readable after upgrade, including gitignored `.code-context/presets` files.
+- Settings UI category **Presets, Snapshots & KBs** now includes `knowledgeBases.globs`. MCP write settings mention Presets, Snapshots, and Knowledge Bases. `skills.autoInstallUserSlashCommands` lists all four managed Cursor commands.
+- MCP `initialize` and `vscode.lm` registration advertise server version `0.6.0`.
+
 ## 0.5.2
 
 ### Bug Fixes & Hardening

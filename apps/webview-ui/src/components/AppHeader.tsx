@@ -8,6 +8,7 @@ import {
 import type { OutputFormat } from '@ccb/core/types';
 import type {
   ContextPreset,
+  KnowledgeBaseSummary,
   PresetMode,
   PresetScope,
   WorkspaceScopeOption,
@@ -77,6 +78,11 @@ interface AppHeaderProps {
   workspaceScopes?: readonly WorkspaceScopeOption[];
   activeWorkspaceScopeId?: string;
   onSelectWorkspaceScope?: (scopeId: string) => void;
+  kbSupported: boolean;
+  knowledgeBases: readonly KnowledgeBaseSummary[];
+  canSaveKbDescriptions: boolean;
+  onApplyKbSummaries: (kbDir?: string) => void;
+  onSaveKbDescriptions: () => void;
 }
 
 export function AppHeader(props: AppHeaderProps) {
@@ -371,6 +377,14 @@ export function AppHeader(props: AppHeaderProps) {
           </DropdownMenuContent>
         </DropdownMenu>
 
+        <KnowledgeBaseMenu
+          kbSupported={props.kbSupported}
+          knowledgeBases={props.knowledgeBases}
+          canSaveKbDescriptions={props.canSaveKbDescriptions}
+          onApplyKbSummaries={props.onApplyKbSummaries}
+          onSaveKbDescriptions={props.onSaveKbDescriptions}
+        />
+
         <Popover
           open={settingsPopoverOpen}
           onOpenChange={setSettingsPopoverOpen}
@@ -549,6 +563,89 @@ export function AppHeader(props: AppHeaderProps) {
         </Popover>
       </div>
     </header>
+  );
+}
+
+function KnowledgeBaseMenu(props: {
+  kbSupported: boolean;
+  knowledgeBases: readonly KnowledgeBaseSummary[];
+  canSaveKbDescriptions: boolean;
+  onApplyKbSummaries: (kbDir?: string) => void;
+  onSaveKbDescriptions: () => void;
+}) {
+  if (!props.kbSupported) {
+    return (
+      <Tooltip content="Requires a single-folder workspace in v0.6.0">
+        <span>
+          <button
+            type="button"
+            className="header-trigger"
+            aria-label="Knowledge Bases"
+            disabled
+          >
+            <span className="codicon codicon-book" aria-hidden="true" />
+            <span>KB</span>
+            <span className="codicon codicon-chevron-down" aria-hidden="true" />
+          </button>
+        </span>
+      </Tooltip>
+    );
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="header-trigger"
+          aria-label="Knowledge Bases menu"
+        >
+          <span className="codicon codicon-book" aria-hidden="true" />
+          <span>KB</span>
+          {props.knowledgeBases.length > 0 ? (
+            <Badge tone="neutral">{props.knowledgeBases.length}</Badge>
+          ) : null}
+          <span className="codicon codicon-chevron-down" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          disabled={props.knowledgeBases.length === 0}
+          onSelect={() => props.onApplyKbSummaries()}
+        >
+          <span>Apply KB Summaries...</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!props.canSaveKbDescriptions}
+          title={
+            props.canSaveKbDescriptions
+              ? undefined
+              : 'Switch one or more files to Custom Description mode first'
+          }
+          onSelect={props.onSaveKbDescriptions}
+        >
+          <span>Save Descriptions to KB...</span>
+        </DropdownMenuItem>
+        {props.knowledgeBases.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Knowledge Bases</DropdownMenuLabel>
+            {props.knowledgeBases.map((kb) => (
+              <DropdownMenuItem
+                key={kb.kbDir}
+                onSelect={() => props.onApplyKbSummaries(kb.kbDir)}
+              >
+                <span>{kb.name}</span>
+                <span className="preset-path-hint">{kb.kbDir}</span>
+                {kb.staleCount > 0 ? (
+                  <Badge tone="warning">{kb.staleCount} stale</Badge>
+                ) : null}
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

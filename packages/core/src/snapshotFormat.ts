@@ -1,3 +1,4 @@
+import { DEFAULT_SNAPSHOTS_DIRECTORY } from './config';
 import { toWorkspaceRelative } from './paths';
 import type { OutputFormat } from './types';
 import { escapeXml } from './xmlRenderer';
@@ -193,7 +194,7 @@ function stampXmlSnapshot(rendered: string, meta: SnapshotMetadata): string {
 
 function cleanDir(raw: string): string {
   const rel = toWorkspaceRelative(raw);
-  return rel !== undefined && rel !== '' ? rel : '.code-context/snapshots';
+  return rel !== undefined && rel !== '' ? rel : DEFAULT_SNAPSHOTS_DIRECTORY;
 }
 
 function escapeCommentAttr(value: string): string {

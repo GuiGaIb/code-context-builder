@@ -28,6 +28,7 @@ export interface SettingsStatePayload {
 export type SettingsQuickActionId =
   | 'openEgressLog'
   | 'migrateLegacyPresets'
+  | 'migrateCodeContextDir'
   | 'copyMcpConfig'
   | 'copyMcpCli'
   | 'restartMcpServer'
