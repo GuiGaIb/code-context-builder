@@ -31,7 +31,7 @@ Curate high-signal, privacy-safe code context bundles (Markdown or XML) for LLMs
 - Use the **Workspace Scope** dropdown in the Builder header to switch between `All Workspaces (N)` and any individual workspace root at any time.
 - **Portable Presets**: Selections confined to a single workspace root automatically strip `<alias>/` on save so `*.ctx.yaml` files work identically in single-repo and multi-root windows; cross-root selections save with `multiRoot: true` and reopen in **All Workspaces (N)** when applied. A new shared preset that reuses a name from another directory stays bound to the file just created.
 - **Save, Batch Export, and Crystallize** write into the workspace folder that owns a single-root unified selection. A selection that spans folders asks which root should host the output. **Add Related Files...** searches the unified tree, including imports and language-server hits in other folders.
-- **Knowledge Bases** require a single-folder workspace in v0.6.0. Multi-root windows show an informational Sidebar node and disable the Builder **KB** menu.
+- **Knowledge Bases** currently require a single-folder workspace. Multi-root windows show an informational Sidebar node and disable the Builder **KB** menu.
 
 ### Cross-File Related Import Graph (`Add Related Files...`)
 
@@ -103,7 +103,7 @@ Code Context Builder runs a zero-subprocess Streamable HTTP MCP server bound str
 | **Tool**     | `save_context_preset`          | Create or update a local or shared `*.ctx.yaml` preset (gated by `mcp.allowPresetMutation` & `mcp.presetMutationPolicy`).                                      |
 | **Tool**     | `crystallize_context_snapshot` | Stamp an immutable Git-SHA snapshot of the active context or a preset into `.ccb/snapshots/`.                                                                  |
 | **Tool**     | `curate_ui_selection`          | Replace or append a standalone selection, or stage a split bundle with `mode: "split"` and `parts`, without writing a preset (gated by `mcp.allowUiMutation`). |
-| **Tool**     | `list_knowledge_bases`         | Discover `.ccb/kb/*` Knowledge Bases with SHA-256 staleness (`fresh`, `stale`, `missing_target`). Single-folder workspaces only in v0.6.0.                     |
+| **Tool**     | `list_knowledge_bases`         | Discover `.ccb/kb/*` Knowledge Bases with SHA-256 staleness (`fresh`, `stale`, `missing_target`). Single-folder workspaces only.                               |
 | **Tool**     | `upsert_knowledge_base`        | Create or update `manifest.kb.yaml` and `*.kb.md` entries (gated by `mcp.allowPresetMutation` & `mcp.presetMutationPolicy`). Single-folder workspaces only.    |
 
 ---

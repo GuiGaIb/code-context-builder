@@ -15,6 +15,7 @@ import {
   createKnowledgeBaseStore,
   createNodeKbWorkspaceFs,
   matchesKbDiscoveryGlobs,
+  type KbWorkspaceFs,
 } from '../src/knowledgeBaseStore';
 
 const tempDirs: string[] = [];
@@ -352,5 +353,143 @@ describe('knowledgeBaseStore', () => {
     expect(matchesKbDiscoveryGlobs('packages/api/.ccb/kb/auth')).toBe(true);
     expect(matchesKbDiscoveryGlobs('docs/kb/auth')).toBe(false);
     expect(matchesKbDiscoveryGlobs('docs/kb/auth', ['docs/kb/*'])).toBe(true);
+  });
+
+  it('B2: rejects sensitive target files like .env without reading any bytes', async () => {
+    const readPaths: string[] = [];
+    const fs: KbWorkspaceFs = {
+      async listManifestPaths() {
+        return [];
+      },
+      async listEntryPaths() {
+        return [];
+      },
+      async readBytes(relPath) {
+        readPaths.push(relPath);
+        return undefined;
+      },
+      writeText() {
+        return Promise.resolve();
+      },
+    };
+    const store = createKnowledgeBaseStore(fs);
+    await expect(
+      store.upsert({
+        kbDir: '.ccb/kb/default',
+        name: 'Default',
+        entries: [{ workspaceRelPath: '.env', description: 'Secrets' }],
+      }),
+    ).rejects.toThrow(/sensitive/i);
+    expect(readPaths).not.toContain('.env');
+  });
+
+  it('B5: caches target hashes across discoveries, re-hashes only invalidated files, and skips reading >25MB targets', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(root, 'src/a.ts', 'export const a = 1;\n');
+    await writeWorkspaceFile(root, 'src/b.ts', 'export const b = 2;\n');
+    await writeWorkspaceFile(root, 'src/big.bin', 'x');
+
+    const baseFs = createNodeKbWorkspaceFs(root);
+    const readCounts = new Map<string, number>();
+    const sizeOverrides = new Map<string, number>();
+    const countingFs: KbWorkspaceFs = {
+      listManifestPaths: (globs) => baseFs.listManifestPaths(globs),
+      listEntryPaths: (dir) => baseFs.listEntryPaths(dir),
+      async stat(relPath) {
+        const override = sizeOverrides.get(relPath);
+        if (override !== undefined) {
+          return { size: override, mtimeMs: 1000 };
+        }
+        return baseFs.stat?.(relPath);
+      },
+      async readBytes(relPath) {
+        readCounts.set(relPath, (readCounts.get(relPath) ?? 0) + 1);
+        return baseFs.readBytes(relPath);
+      },
+      writeText: (relPath, content) => baseFs.writeText(relPath, content),
+      deleteFile: baseFs.deleteFile,
+    };
+
+    const store = createKnowledgeBaseStore(countingFs);
+    await store.upsert({
+      kbDir: '.ccb/kb/one',
+      name: 'One',
+      entries: [
+        { workspaceRelPath: 'src/a.ts', description: 'File A' },
+        { workspaceRelPath: 'src/big.bin', description: 'Big file' },
+      ],
+    });
+    await store.upsert({
+      kbDir: '.ccb/kb/two',
+      name: 'Two',
+      entries: [{ workspaceRelPath: 'src/b.ts', description: 'File B' }],
+    });
+
+    // Simulate big.bin growing over 25 MB before discovery
+    sizeOverrides.set('src/big.bin', 26 * 1024 * 1024);
+    readCounts.clear();
+    store.invalidate();
+
+    const first = await store.discover();
+    const kbOne = first.find((kb) => kb.kbDir === '.ccb/kb/one');
+    expect(
+      kbOne?.entries.find((e) => e.workspaceRelPath === 'src/big.bin')?.status,
+    ).toBe('stale');
+    // >25MB file was never read!
+    expect(readCounts.get('src/big.bin') ?? 0).toBe(0);
+
+    // Second discovery with no changes reads ZERO target bytes
+    readCounts.clear();
+    await store.discover();
+    expect(readCounts.get('src/a.ts') ?? 0).toBe(0);
+    expect(readCounts.get('src/b.ts') ?? 0).toBe(0);
+    expect(readCounts.get('src/big.bin') ?? 0).toBe(0);
+
+    // Saving one tracked file re-hashes only that file and reloads only its KB
+    await writeWorkspaceFile(root, 'src/a.ts', 'export const a = 999;\n');
+    store.invalidate('src/a.ts');
+    readCounts.clear();
+    const afterSave = await store.discover();
+    expect(readCounts.get('src/a.ts') ?? 0).toBe(0); // size changed -> stale via stat without reading!
+    expect(readCounts.get('src/b.ts') ?? 0).toBe(0);
+    expect(readCounts.get('.ccb/kb/two/manifest.kb.yaml') ?? 0).toBe(0);
+    expect(
+      afterSave
+        .find((kb) => kb.kbDir === '.ccb/kb/one')
+        ?.entries.find((e) => e.workspaceRelPath === 'src/a.ts')?.status,
+    ).toBe('stale');
+
+    // Same-size edit re-hashes ONLY src/a.ts and not src/b.ts
+    await writeWorkspaceFile(root, 'src/a.ts', 'export const a = 2;\n');
+    store.invalidate('src/a.ts');
+    readCounts.clear();
+    await store.discover();
+    expect(readCounts.get('src/a.ts')).toBe(1);
+    expect(readCounts.get('src/b.ts') ?? 0).toBe(0);
+  });
+
+  it('B6: deduplicates duplicate targetPath entries, prefers kbEntryFilePath, and marks malformed', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(root, 'src/a.ts', 'export const a = 1;\n');
+    const store = createKnowledgeBaseStore(createNodeKbWorkspaceFs(root));
+    await store.upsert({
+      kbDir: '.ccb/kb/dup',
+      name: 'Dup',
+      entries: [{ workspaceRelPath: 'src/a.ts', description: 'Canonical A' }],
+    });
+
+    // Write a stray .kb.md pointing at the same targetPath src/a.ts
+    await writeWorkspaceFile(
+      root,
+      '.ccb/kb/dup/aaa-stray.kb.md',
+      '---\nschemaVersion: 1\ntargetPath: src/a.ts\n---\n\nStray duplicate\n',
+    );
+    store.invalidate();
+
+    const kb = await store.get('.ccb/kb/dup');
+    expect(kb?.malformed).toBe(true);
+    expect(kb?.entries).toHaveLength(1);
+    expect(kb?.entries[0]?.artifactRelPath).toBe('.ccb/kb/dup/src/a.ts.kb.md');
+    expect(kb?.entries[0]?.description).toBe('Canonical A');
   });
 });

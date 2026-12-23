@@ -252,4 +252,32 @@ describe('Knowledge Base reducer', () => {
     ]);
     expect(draft(state, 'src/app.ts')?.mode).toBe('full');
   });
+
+  it('B4: overlay never modifies a sensitive file description', () => {
+    let state = boot();
+    state = reducer(state, { type: 'toggle-file', path: 'src/app.ts' });
+    state = host(state, {
+      type: 'FILE_DATA_RESULT',
+      payload: [
+        facts('src/app.ts', {
+          sensitiveMessage: 'Sensitive file omitted.',
+        }),
+      ],
+    });
+    expect(draft(state, 'src/app.ts')?.sensitive).toBe(true);
+    expect(draft(state, 'src/app.ts')?.description).toBe(
+      'Sensitive file omitted.',
+    );
+
+    state = reducer(state, {
+      type: 'APPLY_KB_DESCRIPTIONS',
+      entries: [
+        { workspaceRelPath: 'src/app.ts', description: 'Overwritten by KB' },
+      ],
+      addUnselected: false,
+    });
+    expect(draft(state, 'src/app.ts')?.description).toBe(
+      'Sensitive file omitted.',
+    );
+  });
 });

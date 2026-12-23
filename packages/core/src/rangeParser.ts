@@ -21,6 +21,22 @@ export function formatRangeSpec(start: number, end: number): string {
   return start === end ? `L${start}` : `L${start}:${end}`;
 }
 
+/**
+ * Canonicalize a single- or multi-span range spec (`"1:3"` -> `"L1:3"`,
+ * `"L1:L3"` -> `"L1:3"`, `"1:2,5"` -> `"L1:2, L5"`). Unparseable specs stay trimmed.
+ */
+export function canonicalRangeSpec(spec: string): string {
+  const trimmed = spec.trim();
+  if (trimmed === '') {
+    return '';
+  }
+  const parsed = parseRangeSpec(trimmed, Number.MAX_SAFE_INTEGER);
+  if (parsed.ok && parsed.ranges.length > 0) {
+    return parsed.ranges.map((range) => range.header).join(', ');
+  }
+  return trimmed;
+}
+
 /** Line ranges require at least two lines. Single-line files disable the mode. */
 export function rangesAllowed(totalLines: number): boolean {
   return totalLines > 1;

@@ -1,4 +1,6 @@
+import { normalizePartMaxKB } from './guards';
 import { BYTES_PER_KB, utf8ByteLength } from './fileInspector';
+export { normalizePartMaxKB };
 import { scanImports } from './importScanner';
 import { fileLimitState, type FileDraft } from './outputState';
 import { normalizeRelativePath } from './paths';

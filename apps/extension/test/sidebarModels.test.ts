@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import type {
   ActiveSessionSnapshot,
   ContextPreset,
@@ -501,7 +502,7 @@ describe('projectKnowledgeBasesTree', () => {
     expect(nodes).toHaveLength(1);
     expect(nodes[0]).toMatchObject({
       kind: 'kb-unsupported',
-      label: 'Knowledge Bases require a single-folder workspace in v0.6.0',
+      label: KB_MULTI_ROOT_MESSAGE,
       contextValue: 'kb.unsupported',
     });
   });

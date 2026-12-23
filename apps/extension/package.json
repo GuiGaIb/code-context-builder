@@ -62,6 +62,7 @@
     "onCommand:codeContextBuilder.copyMcpConfig",
     "onCommand:codeContextBuilder.copyMcpCliCommand",
     "onCommand:codeContextBuilder.restartMcpServer",
+    "onCommand:codeContextBuilder.resetMcpWriteApprovals",
     "onCommand:codeContextBuilder.copyActiveContext",
     "onCommand:codeContextBuilder.migrateLegacyPresets",
     "onCommand:codeContextBuilder.migrateCodeContextDir",
@@ -137,6 +138,10 @@
       {
         "command": "codeContextBuilder.restartMcpServer",
         "title": "Code Context: Restart Local MCP Server"
+      },
+      {
+        "command": "codeContextBuilder.resetMcpWriteApprovals",
+        "title": "Code Context: Reset MCP Write Approvals"
       },
       {
         "command": "codeContextBuilder.copyActiveContext",

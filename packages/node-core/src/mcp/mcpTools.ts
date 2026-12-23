@@ -13,7 +13,9 @@ import {
 } from '@ccb/core/fileInspector';
 import { formatTokenEstimate } from '@ccb/core/format';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
-import { kbSlug } from '@ccb/core/knowledgeBase';
+import { normalizePartMaxKB } from '@ccb/core/guards';
+import { KB_MULTI_ROOT_MESSAGE, kbSlug } from '@ccb/core/knowledgeBase';
+import { presetSlug } from '@ccb/core/yamlPreset';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
   mergeRelatedCandidates,
@@ -74,8 +76,7 @@ const PRESET_MUTATION_NEVER =
   'Preset creation and modification via MCP is disabled by codeContextBuilder.mcp.presetMutationPolicy (never).';
 const PRESET_MUTATION_DENIED =
   'The MCP agent was not allowed to write presets, snapshots, and Knowledge Bases in this workspace.';
-const KB_MULTI_ROOT_ERROR =
-  'Knowledge Bases require a single-folder workspace in v0.6.0.';
+const KB_MULTI_ROOT_ERROR = KB_MULTI_ROOT_MESSAGE;
 const KB_STORE_UNAVAILABLE =
   'Knowledge Base storage is not available in this host.';
 const READ_ONLY_ANNOTATIONS = {
@@ -131,6 +132,17 @@ export interface McpCrystallizeResult {
   metadata: SnapshotMetadata;
 }
 
+export type McpWriteActionType = 'preset' | 'snapshot' | 'knowledgeBase';
+
+export interface McpWriteApprovalRequest {
+  workspaceName: string;
+  actionType: McpWriteActionType;
+  actionLabel: string;
+  targetPath: string;
+  itemCount: number;
+  itemUnit: 'file' | 'entry';
+}
+
 /**
  * UI and host side effects for MCP tools.
  * Implementations must not open sockets or spawn a process.
@@ -148,12 +160,13 @@ export interface McpToolHost {
     input: McpCrystallizeInput,
   ): Promise<McpCrystallizeResult>;
   /**
-   * Confirm a preset or snapshot write when `presetMutationPolicy` is `prompt`.
-   * `Allow for Workspace` is stored by the host. `Allow Once` returns true for this call only.
+   * Confirm a preset, snapshot, or Knowledge Base write when `presetMutationPolicy` is `prompt`.
+   * `Allow for Workspace` is stored per action type by the host. `Allow Once` returns true for this call only.
    */
   confirmDiskMutation(
     workspaceName: string,
     actionLabel: string,
+    details?: McpWriteApprovalRequest,
   ): Promise<boolean>;
   /** Record a bundle that left the builder or was read by an MCP client. No-ops when logging is off. */
   recordEgress(event: EgressRecordInput): void;
@@ -491,7 +504,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
         taskCustomText: z.string().optional(),
         scrubReplacements: scrubReplacementsField.optional(),
         customRoot: z.string().optional(),
-        targetPartMaxKB: z.number().positive().optional(),
+        targetPartMaxKB: z.number().int().min(1).optional(),
         targetDirectory: z
           .string()
           .optional()
@@ -577,7 +590,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
           .describe(
             'Required when mode is split. Each file belongs to only one part.',
           ),
-        targetPartMaxKB: z.number().positive().optional(),
+        targetPartMaxKB: z.number().int().min(1).optional(),
         customRoot: z.string().optional(),
         documentTitle: z.string().optional(),
         documentPreamble: z.string().optional(),
@@ -595,8 +608,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
     'list_knowledge_bases',
     {
       title: 'List Knowledge Bases',
-      description:
-        'Discover .ccb/kb/* Knowledge Bases (manifest.kb.yaml + *.kb.md) with deterministic SHA-256 staleness status (fresh, stale, missing_target). Single-folder workspaces only in v0.6.0.',
+      description: `Discover .ccb/kb/* Knowledge Bases (manifest.kb.yaml + *.kb.md) with deterministic SHA-256 staleness status (fresh, stale, missing_target). ${KB_MULTI_ROOT_MESSAGE}`,
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: z.object({
         ...workspaceField,
@@ -627,8 +639,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
     'upsert_knowledge_base',
     {
       title: 'Upsert Knowledge Base',
-      description:
-        'Create or update a Knowledge Base manifest.kb.yaml and *.kb.md entries with freshly computed sourceSha256 and sourceBytes. Protected by mcp.allowPresetMutation and mcp.presetMutationPolicy. Single-folder workspaces only in v0.6.0.',
+      description: `Create or update a Knowledge Base manifest.kb.yaml and *.kb.md entries with freshly computed sourceSha256 and sourceBytes. Protected by mcp.allowPresetMutation and mcp.presetMutationPolicy. ${KB_MULTI_ROOT_MESSAGE}`,
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -1521,16 +1532,6 @@ async function saveContextPreset(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  const refused = await refusePresetMutation(
-    host,
-    session,
-    resolved.workspace.name,
-    'save_context_preset',
-  );
-  if (refused !== undefined) {
-    return refused;
-  }
-  await prepareSessionTree(session);
   const name = args.name.trim();
   if (name === '' || name.length > 80) {
     return toolError(
@@ -1554,11 +1555,39 @@ async function saveContextPreset(
     targetDirectory = normalizedDir;
   }
 
+  let targetPartMaxKB: number | undefined;
+  if (args.targetPartMaxKB !== undefined) {
+    const normalizedBudget = normalizePartMaxKB(args.targetPartMaxKB);
+    if (normalizedBudget === undefined) {
+      return toolError('targetPartMaxKB must be an integer >= 1.');
+    }
+    targetPartMaxKB = normalizedBudget;
+  }
+
   const mode =
     args.mode ??
     (args.parts !== undefined && args.entries === undefined
       ? 'split'
       : 'standalone');
+  if (mode === 'split') {
+    if (args.parts === undefined || args.parts.length === 0) {
+      return toolError('Split presets require at least one part in "parts".');
+    }
+  } else if (args.entries === undefined || args.entries.length === 0) {
+    return toolError(
+      'Standalone presets require at least one entry in "entries".',
+    );
+  }
+
+  if (session.presetStore === undefined) {
+    return toolError('Preset storage is not available in this host.');
+  }
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+
+  await prepareSessionTree(session);
   const documentTitle = titled(
     args.documentTitle,
     name,
@@ -1570,14 +1599,20 @@ async function saveContextPreset(
     args.taskTemplateId,
     args.taskCustomText,
   );
+  const approvalTargetPath =
+    scope === 'shared'
+      ? (args.filePath ??
+        `${targetDirectory ?? session.config.presets.directories[0] ?? DEFAULT_PRESETS_DIRECTORY}/${presetSlug(name)}.ctx.yaml`)
+      : `local preset "${name}"`;
 
   if (mode === 'split') {
-    if (args.parts === undefined || args.parts.length === 0) {
+    const splitParts = args.parts;
+    if (splitParts === undefined || splitParts.length === 0) {
       return toolError('Split presets require at least one part in "parts".');
     }
     const loaded = await loadAnchoredSplitParts(
       session,
-      args.parts,
+      splitParts,
       args.customRoot,
     );
     if (!loaded.ok) {
@@ -1585,6 +1620,21 @@ async function saveContextPreset(
     }
     const anchoredParts = loaded.parts;
     const resolvedCustomRoot = loaded.customRoot;
+    const fileCount = anchoredParts.reduce(
+      (sum, part) => sum + part.files.length,
+      0,
+    );
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'preset',
+      actionLabel: 'save_context_preset',
+      targetPath: approvalTargetPath,
+      itemCount: fileCount,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
 
     const preview = await buildSplitBundle(
       session.access,
@@ -1607,7 +1657,7 @@ async function saveContextPreset(
           preamble: part.preamble,
           files: part.files.map(savedPresetFileToBundleRequest),
         })),
-        targetPartMaxKB: args.targetPartMaxKB,
+        targetPartMaxKB,
         ...renderOptions(session, format, savedScrub),
       },
     );
@@ -1628,9 +1678,7 @@ async function saveContextPreset(
         customRoot: resolvedCustomRoot,
         files: anchoredParts.flatMap((part) => part.files),
         parts: anchoredParts,
-        ...(args.targetPartMaxKB !== undefined
-          ? { targetPartMaxKB: args.targetPartMaxKB }
-          : {}),
+        ...(targetPartMaxKB !== undefined ? { targetPartMaxKB } : {}),
         ...(args.outputFormat !== undefined
           ? { outputFormat: args.outputFormat }
           : {}),
@@ -1652,10 +1700,6 @@ async function saveContextPreset(
     }
 
     const tokens = preview.ok ? preview.totalEstimatedTokens : 0;
-    const fileCount = anchoredParts.reduce(
-      (sum, part) => sum + part.files.length,
-      0,
-    );
     host.notify(
       `Saved split context preset '${name}' (${scope}, ${anchoredParts.length} parts, ${fileCount} files, ~${formatTokenEstimate(tokens)} est. tokens)`,
     );
@@ -1673,9 +1717,7 @@ async function saveContextPreset(
         action: 'replace',
         mode: 'split',
         parts: syncParts,
-        ...(args.targetPartMaxKB !== undefined
-          ? { targetPartMaxKB: args.targetPartMaxKB }
-          : {}),
+        ...(targetPartMaxKB !== undefined ? { targetPartMaxKB } : {}),
         files: anchoredParts.flatMap((part) => part.files),
         customRoot: resolvedCustomRoot,
         customRootProvided: true,
@@ -1725,18 +1767,30 @@ async function saveContextPreset(
     return toolJson(summary);
   }
 
-  if (args.entries === undefined || args.entries.length === 0) {
+  const standaloneEntries = args.entries;
+  if (standaloneEntries === undefined || standaloneEntries.length === 0) {
     return toolError(
       'Standalone presets require at least one entry in "entries".',
     );
   }
-  await session.ensurePathsInTree(args.entries.map((entry) => entry.path));
+  await session.ensurePathsInTree(standaloneEntries.map((entry) => entry.path));
   const validated = await session.validateEntries({
     customRoot: args.customRoot,
-    entries: args.entries.map(asCurated),
+    entries: standaloneEntries.map(asCurated),
   });
   if (!validated.ok) {
     return toolError(validated.errors.join('\n'));
+  }
+  const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'preset',
+    actionLabel: 'save_context_preset',
+    targetPath: approvalTargetPath,
+    itemCount: validated.files.length,
+    itemUnit: 'file',
+  });
+  if (approvalRefused !== undefined) {
+    return approvalRefused;
   }
   const preview = await session.bundle({
     policy: 'stateless',
@@ -1860,16 +1914,6 @@ async function crystallizeContextSnapshot(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  const refused = await refusePresetMutation(
-    host,
-    session,
-    resolved.workspace.name,
-    'crystallize_context_snapshot',
-  );
-  if (refused !== undefined) {
-    return refused;
-  }
-  await prepareSessionTree(session);
 
   let snapshotsDir: string | undefined;
   if (args.snapshotsDir !== undefined) {
@@ -1887,11 +1931,24 @@ async function crystallizeContextSnapshot(
   }
 
   const source = args.source ?? 'active';
+  const presetName = source === 'preset' ? (args.presetName?.trim() ?? '') : '';
+  if (source === 'preset' && presetName === '') {
+    return toolError('Pass presetName when source is "preset".');
+  }
+
+  if (typeof host.crystallizeSnapshot !== 'function') {
+    return toolError('Snapshot storage is not available in this host.');
+  }
+
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+
+  const targetDir = snapshotsDir ?? session.config.snapshots.directory;
+  await prepareSessionTree(session);
+
   if (source === 'preset') {
-    const presetName = args.presetName?.trim() ?? '';
-    if (presetName === '') {
-      return toolError('Pass presetName when source is "preset".');
-    }
     const loaded = await session.presetStore.load();
     const picked = pickPreset(
       loaded.presets,
@@ -1933,13 +1990,24 @@ async function crystallizeContextSnapshot(
           [...splitResult.errors, ...splitResult.copyBlockers].join('\n'),
         );
       }
+      const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+        workspaceName: resolved.workspace.name,
+        actionType: 'snapshot',
+        actionLabel: 'crystallize_context_snapshot',
+        targetPath: targetDir,
+        itemCount: splitResult.parts.length + 1,
+        itemUnit: 'file',
+      });
+      if (approvalRefused !== undefined) {
+        return approvalRefused;
+      }
       const crystallized = await host.crystallizeSnapshot(
         resolved.workspace.name,
         {
           kind: 'split',
           bundle: splitResult,
           presetName: picked.preset.name,
-          snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+          snapshotsDir: targetDir,
           ...crystallizeScrubField(session, picked.preset.scrubReplacements),
           ...presetRouting,
         },
@@ -1963,6 +2031,17 @@ async function crystallizeContextSnapshot(
     if (!result.ok || result.markdown === undefined) {
       return toolError([...result.errors, ...result.copyBlockers].join('\n'));
     }
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'snapshot',
+      actionLabel: 'crystallize_context_snapshot',
+      targetPath: targetDir,
+      itemCount: 1,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
     const crystallized = await host.crystallizeSnapshot(
       resolved.workspace.name,
       {
@@ -1971,7 +2050,7 @@ async function crystallizeContextSnapshot(
         format,
         title: picked.preset.documentTitle,
         presetName: picked.preset.name,
-        snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+        snapshotsDir: targetDir,
         redactedMatchCount: result.redactedMatchCount,
         ...crystallizeScrubField(session, picked.preset.scrubReplacements),
         ...presetRouting,
@@ -2002,13 +2081,24 @@ async function crystallizeContextSnapshot(
           'Could not render the active split context.',
       );
     }
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'snapshot',
+      actionLabel: 'crystallize_context_snapshot',
+      targetPath: targetDir,
+      itemCount: split.parts.length + 1,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
     const crystallized = await host.crystallizeSnapshot(
       resolved.workspace.name,
       {
         kind: 'split',
         bundle: split,
         presetName: session.snapshot.activePresetName,
-        snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+        snapshotsDir: targetDir,
         ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
         sourcePaths: session.snapshot.files.map(
           (file) => file.workspaceRelPath,
@@ -2040,6 +2130,17 @@ async function crystallizeContextSnapshot(
         'Could not render the active context.',
     );
   }
+  const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'snapshot',
+    actionLabel: 'crystallize_context_snapshot',
+    targetPath: targetDir,
+    itemCount: 1,
+    itemUnit: 'file',
+  });
+  if (approvalRefused !== undefined) {
+    return approvalRefused;
+  }
   const format =
     args.outputFormat ??
     session.snapshot.outputFormat ??
@@ -2050,7 +2151,7 @@ async function crystallizeContextSnapshot(
     format,
     title: session.snapshot.documentTitle,
     presetName: session.snapshot.activePresetName,
-    snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+    snapshotsDir: targetDir,
     redactedMatchCount: active.redactedMatchCount,
     ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
     sourcePaths: session.snapshot.files.map((file) => file.workspaceRelPath),
@@ -2238,10 +2339,10 @@ async function curateUiSelection(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  await prepareSessionTree(session);
   if (!session.config.mcp.allowUiMutation) {
     return toolError(UI_MUTATION_DISABLED);
   }
+  await prepareSessionTree(session);
   const action = args.action ?? 'replace';
   if (
     args.mode === 'split' &&
@@ -2566,19 +2667,6 @@ async function upsertKnowledgeBaseTool(
   if (session.isMultiRoot === true) {
     return toolError(KB_MULTI_ROOT_ERROR);
   }
-  const refused = await refusePresetMutation(
-    host,
-    session,
-    resolved.workspace.name,
-    'upsert_knowledge_base',
-  );
-  if (refused !== undefined) {
-    return refused;
-  }
-  const store = host.kbStoreFor?.(resolved.workspace.name);
-  if (store === undefined) {
-    return toolError(KB_STORE_UNAVAILABLE);
-  }
 
   let kbDir: string;
   if (args.kbDir !== undefined && args.kbDir.trim() !== '') {
@@ -2614,6 +2702,48 @@ async function upsertKnowledgeBaseTool(
     );
   }
 
+  for (const entry of entries) {
+    const rel = toWorkspaceRelative(entry.workspaceRelPath);
+    if (rel === undefined || rel === '' || isGitInternalPath(rel)) {
+      return toolError(
+        `Invalid target file path "${entry.workspaceRelPath}". Must be a workspace-relative file outside .git.`,
+      );
+    }
+    if (matchSensitiveFile(rel, session.config.sensitiveFiles) !== undefined) {
+      return toolError(
+        `Refusing to add sensitive file "${rel}" to Knowledge Base: sensitive files are never read or hashed.`,
+      );
+    }
+    if (entry.description.trim() === '') {
+      return toolError(`Description for "${rel}" must be non-empty.`);
+    }
+  }
+  for (const rawDeletePath of deletePaths) {
+    const rel = toWorkspaceRelative(rawDeletePath);
+    if (rel === undefined || rel === '' || isGitInternalPath(rel)) {
+      return toolError(
+        `Invalid delete path "${rawDeletePath}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+  }
+
+  const store = host.kbStoreFor?.(resolved.workspace.name);
+  if (store === undefined) {
+    return toolError(KB_STORE_UNAVAILABLE);
+  }
+
+  const refused = await refusePresetMutation(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'knowledgeBase',
+    actionLabel: 'upsert_knowledge_base',
+    targetPath: kbDir,
+    itemCount: entries.length + deletePaths.length,
+    itemUnit: 'entry',
+  });
+  if (refused !== undefined) {
+    return refused;
+  }
+
   let result;
   try {
     result = await store.upsert({
@@ -2624,6 +2754,7 @@ async function upsertKnowledgeBaseTool(
         : {}),
       entries,
       deletePaths,
+      sensitiveFiles: session.config.sensitiveFiles,
     });
   } catch (error) {
     const message =
@@ -3208,27 +3339,47 @@ function previewWarnings(result: BundleResult): string[] {
   return [...result.warnings, ...result.copyBlockers, ...result.errors];
 }
 
-async function refusePresetMutation(
-  host: McpToolHost,
+function refusePresetMutationPolicy(
   session: BuilderSession,
-  workspaceName: string,
-  actionLabel: string,
-): Promise<CallToolResult | undefined> {
+): CallToolResult | undefined {
   if (!session.config.mcp.allowPresetMutation) {
     return toolError(PRESET_MUTATION_DISABLED);
   }
-  const policy = session.config.mcp.presetMutationPolicy;
-  if (policy === 'never') {
+  if (session.config.mcp.presetMutationPolicy === 'never') {
     return toolError(PRESET_MUTATION_NEVER);
   }
-  if (policy === 'always') {
+  return undefined;
+}
+
+async function confirmDiskMutationOrRefuse(
+  host: McpToolHost,
+  session: BuilderSession,
+  details: McpWriteApprovalRequest,
+): Promise<CallToolResult | undefined> {
+  if (session.config.mcp.presetMutationPolicy === 'always') {
     return undefined;
   }
-  const allowed = await host.confirmDiskMutation(workspaceName, actionLabel);
+  const allowed = await host.confirmDiskMutation(
+    details.workspaceName,
+    details.actionLabel,
+    details,
+  );
   if (!allowed) {
     return toolError(PRESET_MUTATION_DENIED);
   }
   return undefined;
+}
+
+async function refusePresetMutation(
+  host: McpToolHost,
+  session: BuilderSession,
+  details: McpWriteApprovalRequest,
+): Promise<CallToolResult | undefined> {
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+  return confirmDiskMutationOrRefuse(host, session, details);
 }
 
 function resultFormat(

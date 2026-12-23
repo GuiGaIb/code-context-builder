@@ -216,28 +216,27 @@ describe('split reducer state machine', () => {
     state = reducer(state, {
       type: 'host',
       message: {
-        type: 'FILE_SLICE_RESULT',
-        workspaceRelPath: 'apps/api.ts',
-        content: 'a'.repeat(1200),
-        totalLines: 20,
-      },
-    });
-    state = reducer(state, {
-      type: 'host',
-      message: {
-        type: 'FILE_SLICE_RESULT',
-        workspaceRelPath: 'apps/web.ts',
-        content: 'b'.repeat(1200),
-        totalLines: 20,
-      },
-    });
-    state = reducer(state, {
-      type: 'host',
-      message: {
-        type: 'FILE_SLICE_RESULT',
-        workspaceRelPath: 'packages/db.ts',
-        content: 'c'.repeat(1200),
-        totalLines: 20,
+        type: 'FILE_SLICE_RESULTS',
+        items: [
+          {
+            workspaceRelPath: 'apps/api.ts',
+            token: '1',
+            content: 'a'.repeat(1200),
+            totalLines: 20,
+          },
+          {
+            workspaceRelPath: 'apps/web.ts',
+            token: '1',
+            content: 'b'.repeat(1200),
+            totalLines: 20,
+          },
+          {
+            workspaceRelPath: 'packages/db.ts',
+            token: '1',
+            content: 'c'.repeat(1200),
+            totalLines: 20,
+          },
+        ],
       },
     });
 
@@ -337,10 +336,15 @@ describe('split reducer state machine', () => {
     state = reducer(state, {
       type: 'host',
       message: {
-        type: 'FILE_SLICE_RESULT',
-        workspaceRelPath: 'apps/api.ts',
-        content: ['alpha', 'beta', 'gamma', 'delta', 'epsilon'].join('\n'),
-        totalLines: 5,
+        type: 'FILE_SLICE_RESULTS',
+        items: [
+          {
+            workspaceRelPath: 'apps/api.ts',
+            token: '1',
+            content: ['alpha', 'beta', 'gamma', 'delta', 'epsilon'].join('\n'),
+            totalLines: 5,
+          },
+        ],
       },
     });
 

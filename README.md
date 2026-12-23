@@ -33,6 +33,6 @@ pnpm lint
 pnpm package
 ```
 
-`pnpm package` writes `apps/extension/code-context-builder-0.6.0.vsix`.
+`pnpm package` writes `apps/extension/code-context-builder-<version>.vsix`.
 
 Press **F5** to build `apps/extension` and launch the Extension Development Host from `apps/extension`.

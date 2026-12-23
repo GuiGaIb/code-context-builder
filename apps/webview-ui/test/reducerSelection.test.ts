@@ -284,10 +284,15 @@ describe('UPSERT_FILE_RANGES', () => {
       payload: [facts('src/one.ts', 0, { linesDeferred: true })],
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/one.ts',
-      totalLines: 1,
-      content: 'only',
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/one.ts',
+          token: '1',
+          totalLines: 1,
+          content: 'only',
+        },
+      ],
     });
     expect(draftOf(state, 'src/one.ts').mode).toBe('full');
     expect(specsOf(state, 'src/one.ts')).toEqual([]);
@@ -348,16 +353,26 @@ describe('UPSERT_FILE_RANGES', () => {
       payload: [facts('src/app.ts', 1)],
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new\n',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '1',
+          content: 'new\n',
+          totalLines: 1,
+        },
+      ],
     });
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'HEAD',
-      baseText: 'old\n',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'HEAD',
+          token: '1:HEAD',
+          baseText: 'old\n',
+        },
+      ],
     });
     expect(draftOf(state, 'src/app.ts').diffText).toContain('--- a/app.ts');
     const next = host(state, {
@@ -427,16 +442,26 @@ describe('inspector controls', () => {
       payload: [facts('src/app.ts', 1)],
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '1',
+          content: 'new',
+          totalLines: 1,
+        },
+      ],
     });
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'HEAD',
-      baseText: 'old',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'HEAD',
+          token: '1:HEAD',
+          baseText: 'old',
+        },
+      ],
     });
     expect(draftOf(state, 'src/app.ts').diffText).toContain('-old');
     state = host(state, {
@@ -465,16 +490,26 @@ describe('inspector controls', () => {
       payload: [facts('src/app.ts', 1)],
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '1',
+          content: 'new',
+          totalLines: 1,
+        },
+      ],
     });
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'main',
-      baseText: 'old',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'main',
+          token: '1:main',
+          baseText: 'old',
+        },
+      ],
     });
     state = reducer(state, {
       type: 'set-mode',
@@ -570,16 +605,26 @@ describe('GIT_STATE_CHANGED', () => {
       mode: 'diff',
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '1',
+          content: 'new',
+          totalLines: 1,
+        },
+      ],
     });
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'HEAD',
-      baseText: 'old',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'HEAD',
+          token: '1:HEAD',
+          baseText: 'old',
+        },
+      ],
     });
     expect(draftOf(state, 'src/app.ts').diffBaseText).toBe('old');
     expect(draftOf(state, 'src/app.ts').diffText).toBeDefined();
@@ -591,17 +636,27 @@ describe('GIT_STATE_CHANGED', () => {
     expect(state.files[0]?.epoch).toBeGreaterThan(epoch);
 
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '2',
+          content: 'new',
+          totalLines: 1,
+        },
+      ],
     });
     state = { ...state, gitDiffBaseRef: 'a'.repeat(40) };
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'a'.repeat(40),
-      baseText: 'pinned',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'a'.repeat(40),
+          token: `2:${'a'.repeat(40)}`,
+          baseText: 'pinned',
+        },
+      ],
     });
     const pinnedEpoch = state.files[0]?.epoch ?? 0;
     state = host(state, { type: 'GIT_STATE_CHANGED' });
@@ -790,6 +845,7 @@ describe('FILE_SLICE_RESULT peek', () => {
       content: 'peek-only-body',
       totalLines: 8000,
       purpose: 'peek',
+      token: '1',
     });
     const peeked = draftOf(state, 'src/app.ts');
     expect(peeked.peekContent).toBe('peek-only-body');
@@ -819,6 +875,7 @@ describe('FILE_SLICE_RESULT peek', () => {
       content: 'full-body',
       totalLines: 2,
       purpose: 'peek',
+      token: '1',
     });
     const draft = draftOf(state, 'src/app.ts');
     expect(draft.content).toBe('full-body');
@@ -859,17 +916,27 @@ describe('file epochs', () => {
       mode: 'diff',
     });
     state = host(state, {
-      type: 'FILE_SLICE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      content: 'new',
-      totalLines: 1,
+      type: 'FILE_SLICE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          token: '1',
+          content: 'new',
+          totalLines: 1,
+        },
+      ],
     });
     state = { ...state, gitDiffBaseRef: 'ab'.repeat(32) };
     state = host(state, {
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: 'src/app.ts',
-      ref: 'ab'.repeat(32),
-      baseText: 'pinned',
+      type: 'FILE_DIFF_BASE_RESULTS',
+      items: [
+        {
+          workspaceRelPath: 'src/app.ts',
+          ref: 'ab'.repeat(32),
+          token: `1:${'ab'.repeat(32)}`,
+          baseText: 'pinned',
+        },
+      ],
     });
     const pinnedEpoch = state.files[0]?.epoch ?? 0;
     state = host(state, { type: 'GIT_STATE_CHANGED' });

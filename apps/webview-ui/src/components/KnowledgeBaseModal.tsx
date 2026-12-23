@@ -48,6 +48,7 @@ interface KnowledgeBaseModalProps {
 interface ApplyRow {
   entry: KbEntrySummary;
   selected: boolean;
+  sensitive: boolean;
   currentMode?: OutputMode;
   currentBytes: number;
   currentTokens: number;
@@ -153,8 +154,10 @@ function ApplyKbSummariesForm(
   );
 
   const [checked, setChecked] = useState<ReadonlySet<string>>(() =>
-    defaultCheckedPaths(visibleEntries),
+    defaultCheckedPaths(visibleEntries, draftByPath),
   );
+  const [stalePromptDismissed, setStalePromptDismissed] = useState(false);
+  const [confirmModeSwitch, setConfirmModeSwitch] = useState(false);
 
   const resetKey = `${selectedKb?.kbDir ?? ''}\0${addUnselected ? '1' : '0'}`;
   const lastResetKeyRef = useRef(resetKey);
@@ -168,7 +171,9 @@ function ApplyKbSummariesForm(
       knownPathsRef.current = new Set(
         visibleEntries.map((entry) => entry.workspaceRelPath),
       );
-      setChecked(defaultCheckedPaths(visibleEntries));
+      setChecked(defaultCheckedPaths(visibleEntries, draftByPath));
+      setStalePromptDismissed(false);
+      setConfirmModeSwitch(false);
       return;
     }
     const prevKnown = knownPathsRef.current;
@@ -180,7 +185,8 @@ function ApplyKbSummariesForm(
       let changed = false;
       const next = new Set<string>();
       for (const entry of visibleEntries) {
-        if (entry.status === 'missing_target') {
+        const draft = draftByPath.get(entry.workspaceRelPath);
+        if (entry.status === 'missing_target' || draft?.sensitive === true) {
           if (current.has(entry.workspaceRelPath)) {
             changed = true;
           }
@@ -188,7 +194,7 @@ function ApplyKbSummariesForm(
         }
         if (
           current.has(entry.workspaceRelPath) ||
-          !prevKnown.has(entry.workspaceRelPath)
+          (!prevKnown.has(entry.workspaceRelPath) && entry.status === 'fresh')
         ) {
           next.add(entry.workspaceRelPath);
           if (!current.has(entry.workspaceRelPath)) {
@@ -201,7 +207,7 @@ function ApplyKbSummariesForm(
       }
       return next;
     });
-  }, [resetKey, visibleEntries]);
+  }, [draftByPath, resetKey, visibleEntries]);
 
   const rows: ApplyRow[] = visibleEntries.map((entry) => {
     const draft = draftByPath.get(entry.workspaceRelPath);
@@ -211,6 +217,7 @@ function ApplyKbSummariesForm(
     return {
       entry,
       selected: draft !== undefined,
+      sensitive: draft?.sensitive === true,
       currentMode: draft?.mode,
       currentBytes: current.bytes,
       currentTokens: current.tokens,
@@ -219,11 +226,18 @@ function ApplyKbSummariesForm(
     };
   });
 
+  const staleRows = rows.filter(
+    (row) => row.entry.status === 'stale' && !row.sensitive,
+  );
   const checkedRows = rows.filter(
     (row) =>
       checked.has(row.entry.workspaceRelPath) &&
-      row.entry.status !== 'missing_target',
+      row.entry.status !== 'missing_target' &&
+      !row.sensitive,
   );
+  const switchingModeCount = checkedRows.filter(
+    (row) => row.currentMode !== undefined && row.currentMode !== 'description',
+  ).length;
   const byteDelta = checkedRows.reduce(
     (sum, row) => sum + (row.nextBytes - row.currentBytes),
     0,
@@ -232,6 +246,16 @@ function ApplyKbSummariesForm(
     (sum, row) => sum + (row.nextTokens - row.currentTokens),
     0,
   );
+
+  function commitApply(): void {
+    props.onApply(
+      checkedRows.map((row) => ({
+        workspaceRelPath: row.entry.workspaceRelPath,
+        description: row.entry.description,
+      })),
+      addUnselected,
+    );
+  }
 
   return (
     <>
@@ -262,6 +286,49 @@ function ApplyKbSummariesForm(
           </select>
         </label>
 
+        {staleRows.length > 0 && !stalePromptDismissed ? (
+          <div className="banner banner-warning" role="status">
+            <span>
+              {staleRows.length} summaries are out of date. Include them anyway?
+            </span>
+            <div className="inline-fields">
+              <button
+                type="button"
+                onClick={() => {
+                  setChecked((current) => {
+                    const next = new Set(current);
+                    for (const row of staleRows) {
+                      next.add(row.entry.workspaceRelPath);
+                    }
+                    return next;
+                  });
+                  setStalePromptDismissed(true);
+                }}
+              >
+                Include
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setChecked((current) => {
+                    const next = new Set(current);
+                    for (const row of staleRows) {
+                      next.delete(row.entry.workspaceRelPath);
+                    }
+                    return next;
+                  });
+                  setStalePromptDismissed(true);
+                }}
+              >
+                Skip stale
+              </button>
+              <button type="button" onClick={props.onClose}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {rows.length === 0 ? (
           <p className="hint">
             {addUnselected
@@ -271,7 +338,8 @@ function ApplyKbSummariesForm(
         ) : (
           <ul className="kb-modal-list">
             {rows.map((row) => {
-              const disabled = row.entry.status === 'missing_target';
+              const disabled =
+                row.entry.status === 'missing_target' || row.sensitive;
               const path = row.entry.workspaceRelPath;
               return (
                 <li key={path} className="kb-modal-row">
@@ -281,6 +349,7 @@ function ApplyKbSummariesForm(
                       checked={checked.has(path) && !disabled}
                       disabled={disabled}
                       onChange={(event) => {
+                        setConfirmModeSwitch(false);
                         setChecked((current) => {
                           const next = new Set(current);
                           if (event.target.checked) {
@@ -295,7 +364,9 @@ function ApplyKbSummariesForm(
                     <span className="kb-modal-path">{path}</span>
                   </label>
                   <span className="kb-modal-badges">
-                    {row.currentMode !== undefined ? (
+                    {row.sensitive ? (
+                      <Badge tone="warning">Sensitive (protected)</Badge>
+                    ) : row.currentMode !== undefined ? (
                       <Badge tone="neutral">
                         {modeShortLabel(row.currentMode)} → Desc
                       </Badge>
@@ -341,6 +412,13 @@ function ApplyKbSummariesForm(
             </span>
           </label>
         ) : null}
+        {confirmModeSwitch && switchingModeCount > 0 ? (
+          <div className="banner banner-warning" role="status">
+            Switch {switchingModeCount}{' '}
+            {switchingModeCount === 1 ? 'file' : 'files'} to Description mode
+            and apply Knowledge Base summaries?
+          </div>
+        ) : null}
       </div>
       <footer className="kb-modal-footer">
         <span className="kb-modal-summary">
@@ -357,16 +435,16 @@ function ApplyKbSummariesForm(
             className="primary"
             disabled={checkedRows.length === 0}
             onClick={() => {
-              props.onApply(
-                checkedRows.map((row) => ({
-                  workspaceRelPath: row.entry.workspaceRelPath,
-                  description: row.entry.description,
-                })),
-                addUnselected,
-              );
+              if (switchingModeCount > 0 && !confirmModeSwitch) {
+                setConfirmModeSwitch(true);
+                return;
+              }
+              commitApply();
             }}
           >
-            Apply Summaries ({checkedRows.length})
+            {confirmModeSwitch && switchingModeCount > 0
+              ? `Confirm Switch (${switchingModeCount}) & Apply`
+              : `Apply Summaries (${checkedRows.length})`}
           </button>
         </div>
       </footer>
@@ -628,7 +706,7 @@ function SaveDescriptionsForm(
 export function collectSaveRows(drafts: readonly FileDraft[]): SaveRow[] {
   const rows: SaveRow[] = [];
   for (const draft of drafts) {
-    if (draft.mode !== 'description') {
+    if (draft.mode !== 'description' || draft.sensitive) {
       continue;
     }
     const description = draft.description.trim();
@@ -664,10 +742,15 @@ function isAutoGeneratedDescription(draft: FileDraft): boolean {
 
 function defaultCheckedPaths(
   entries: readonly KbEntrySummary[],
+  draftByPath: ReadonlyMap<string, FileDraft>,
 ): ReadonlySet<string> {
   return new Set(
     entries
-      .filter((entry) => entry.status !== 'missing_target')
+      .filter(
+        (entry) =>
+          entry.status === 'fresh' &&
+          draftByPath.get(entry.workspaceRelPath)?.sensitive !== true,
+      )
       .map((entry) => entry.workspaceRelPath),
   );
 }

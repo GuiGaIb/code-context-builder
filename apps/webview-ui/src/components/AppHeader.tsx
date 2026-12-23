@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { normalizePartMaxKB } from '@ccb/core/guards';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import {
   BUILT_IN_TASK_TEMPLATES,
   getTaskTemplateDefinition,
@@ -89,13 +91,24 @@ export function AppHeader(props: AppHeaderProps) {
   const [budgetInput, setBudgetInput] = useState(() =>
     String(props.targetPartMaxKB),
   );
+  const lastCommittedBudget = useRef(props.targetPartMaxKB);
   const [scrubRows, setScrubRows] = useState<ScrubRow[]>(() =>
     toScrubRows(props.scrubReplacements),
   );
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   useEffect(() => {
+    lastCommittedBudget.current = props.targetPartMaxKB;
     setBudgetInput(String(props.targetPartMaxKB));
   }, [props.targetPartMaxKB]);
+
+  function commitBudgetInput(raw: string): void {
+    const result = commitPartMaxKBInput(raw, lastCommittedBudget.current);
+    setBudgetInput(result.display);
+    if (result.next !== undefined) {
+      lastCommittedBudget.current = result.next;
+      props.onTargetPartMaxKB(result.next);
+    }
+  }
   useEffect(() => {
     setScrubRows((current) => {
       const incoming = toScrubRows(props.scrubReplacements);
@@ -444,22 +457,19 @@ export function AppHeader(props: AppHeaderProps) {
               <input
                 id="target-part-max-kb"
                 type="number"
-                min={10}
+                min={1}
                 step={10}
                 value={budgetInput}
                 onChange={(event) => {
-                  const next = event.target.value;
-                  setBudgetInput(next);
-                  const parsed = Number(next);
-                  if (Number.isFinite(parsed) && parsed >= 1) {
-                    props.onTargetPartMaxKB(parsed);
+                  setBudgetInput(event.target.value);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    commitBudgetInput(event.currentTarget.value);
                   }
                 }}
-                onBlur={() => {
-                  const parsed = Number(budgetInput);
-                  if (!Number.isFinite(parsed) || parsed < 1) {
-                    setBudgetInput(String(props.targetPartMaxKB));
-                  }
+                onBlur={(event) => {
+                  commitBudgetInput(event.currentTarget.value);
                 }}
               />
             </div>
@@ -575,7 +585,7 @@ function KnowledgeBaseMenu(props: {
 }) {
   if (!props.kbSupported) {
     return (
-      <Tooltip content="Requires a single-folder workspace in v0.6.0">
+      <Tooltip content={KB_MULTI_ROOT_MESSAGE}>
         <span>
           <button
             type="button"
@@ -736,4 +746,20 @@ function fromScrubRows(rows: readonly ScrubRow[]): Record<string, string> {
 function parentDirectory(filePath: string): string {
   const slash = filePath.lastIndexOf('/');
   return slash === -1 ? filePath : filePath.slice(0, slash);
+}
+
+/** Validate and commit a split-part budget input on blur or Enter. */
+export function commitPartMaxKBInput(
+  raw: string,
+  current: number,
+): { display: string; next?: number } {
+  const trimmed = raw.trim();
+  const normalized =
+    trimmed === '' ? undefined : normalizePartMaxKB(Number(trimmed));
+  if (normalized === undefined) {
+    return { display: String(current) };
+  }
+  return normalized === current
+    ? { display: String(normalized) }
+    : { display: String(normalized), next: normalized };
 }

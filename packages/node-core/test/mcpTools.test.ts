@@ -2,6 +2,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '@ccb/core/config';
 import { splitLines } from '@ccb/core/fileInspector';
@@ -2296,18 +2297,14 @@ describe('knowledge bases MCP tools & prompt', () => {
 
     const listMulti = await callTool('list_knowledge_bases');
     expect(listMulti.isError).toBe(true);
-    expect(listMulti.texts.join('\n')).toContain(
-      'Knowledge Bases require a single-folder workspace in v0.6.0.',
-    );
+    expect(listMulti.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
 
     const upsertMulti = await callTool('upsert_knowledge_base', {
       name: 'Core',
       entries: [{ path: 'src/a.ts', description: 'A.' }],
     });
     expect(upsertMulti.isError).toBe(true);
-    expect(upsertMulti.texts.join('\n')).toContain(
-      'Knowledge Bases require a single-folder workspace in v0.6.0.',
-    );
+    expect(upsertMulti.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
 
     const unifiedSession = new BuilderSession({
       folderName: 'all',
@@ -2321,9 +2318,73 @@ describe('knowledge bases MCP tools & prompt', () => {
 
     const listUnified = await callTool('list_knowledge_bases');
     expect(listUnified.isError).toBe(true);
-    expect(listUnified.texts.join('\n')).toContain(
-      'Knowledge Bases require a single-folder workspace in v0.6.0.',
-    );
+    expect(listUnified.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
+  });
+
+  it('B3: validates inputs and store availability before prompting, and skips workspace scans when allowUiMutation is false', async () => {
+    const harness = await openFolder('demo', {
+      'src/a.ts': 'export const a = 1;\n',
+      '.env': 'API_KEY=secret\n',
+    });
+    use(harness);
+    harness.session.setConfig({
+      ...harness.session.config,
+      mcp: {
+        ...harness.session.config.mcp,
+        allowPresetMutation: true,
+        presetMutationPolicy: 'prompt',
+        allowUiMutation: false,
+      },
+    });
+    state.confirmations = [];
+
+    // 1. Invalid upsert_knowledge_base input (no entries/name/etc.) does not prompt
+    const emptyKb = await callTool('upsert_knowledge_base', {});
+    expect(emptyKb.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 2. Sensitive target file (.env) fails validation before prompt and without reading .env
+    const envKb = await callTool('upsert_knowledge_base', {
+      name: 'Env',
+      entries: [{ path: '.env', description: 'Secrets' }],
+    });
+    expect(envKb.isError).toBe(true);
+    expect(envKb.texts.join('\n')).toMatch(/sensitive/i);
+    expect(state.confirmations).toHaveLength(0);
+    expect(harness.access.reads.some((r) => r.path === '.env')).toBe(false);
+
+    // 3. Missing KB store returns error before prompting
+    state.kbStores.clear();
+    const noStoreKb = await callTool('upsert_knowledge_base', {
+      name: 'Valid',
+      entries: [{ path: 'src/a.ts', description: 'Valid entry' }],
+    });
+    expect(noStoreKb.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 4. Invalid save_context_preset input (blank name) does not prompt
+    const badPreset = await callTool('save_context_preset', {
+      name: '   ',
+      entries: [{ path: 'src/a.ts', mode: 'full' }],
+    });
+    expect(badPreset.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 5. Invalid crystallize_context_snapshot input (missing presetName) does not prompt
+    const badSnap = await callTool('crystallize_context_snapshot', {
+      source: 'preset',
+    });
+    expect(badSnap.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 6. curate_ui_selection with allowUiMutation: false performs zero reads
+    harness.access.reads.length = 0;
+    const blockedCurate = await callTool('curate_ui_selection', {
+      action: 'replace',
+      entries: [{ path: 'src/a.ts', mode: 'full' }],
+    });
+    expect(blockedCurate.isError).toBe(true);
+    expect(harness.access.reads).toHaveLength(0);
   });
 });
 

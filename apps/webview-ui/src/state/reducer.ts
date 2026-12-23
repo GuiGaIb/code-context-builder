@@ -1,4 +1,6 @@
 import { DEFAULT_CONFIG, limitsFromConfig } from '@ccb/core/config';
+import { matchSensitiveFile } from '@ccb/core/globResolver';
+import { normalizePartMaxKB } from '@ccb/core/guards';
 import { reconcilePartFilePaths } from '@ccb/core/partPaths';
 import { BYTES_PER_KB, normalizeTrimmedText } from '@ccb/core/fileInspector';
 import { applyWorkspaceTreePatch } from '@ccb/core/workspaceTreePatch';
@@ -27,6 +29,7 @@ import {
   createRangeRow,
   clearContentReadError,
   clearReadError,
+  joinRangeNotes,
   mergeAdjacentRangeRows,
   modeAllowed,
   type FileDraft,
@@ -40,7 +43,7 @@ import {
   type AutoPackStrategy,
 } from '@ccb/core/partAutoPacker';
 import { isGitInternalPath, toWorkspaceRelative } from '@ccb/core/paths';
-import { parseRangeSpec } from '@ccb/core/rangeParser';
+import { canonicalRangeSpec } from '@ccb/core/rangeParser';
 import {
   filesIncludedByFolderCheck,
   folderCheckState,
@@ -157,7 +160,7 @@ export interface BuilderState {
   activeWorkspaceScopeId: string;
   /** tsconfig/jsconfig path aliases for feature auto-pack. */
   pathAliasScopes: readonly PathAliasScope[];
-  /** False when Knowledge Bases are unavailable (multi-root workspaces in v0.6.0). */
+  /** False when Knowledge Bases are unavailable (multi-root workspaces). */
   kbSupported: boolean;
   /** Discovered Knowledge Bases for the active single-folder workspace. */
   knowledgeBases: KnowledgeBaseSummary[];
@@ -452,7 +455,7 @@ export function reducer(
     case 'set-active-part':
       return setActivePart(state, action.partId);
     case 'set-target-part-max-kb': {
-      const rounded = roundedPartMaxKB(action.value);
+      const rounded = normalizePartMaxKB(action.value);
       return rounded === undefined
         ? state
         : { ...state, targetPartMaxKB: rounded };
@@ -514,8 +517,6 @@ function reduceHost(
       return applySliceResult(state, message);
     case 'FILE_SLICE_RESULTS':
       return applySliceResults(state, message.items);
-    case 'FILE_DIFF_BASE_RESULT':
-      return applyDiffBase(state, message);
     case 'FILE_DIFF_BASE_RESULTS':
       return applyDiffBaseResults(state, message.items);
     case 'FILE_OUTLINE_RESULTS':
@@ -546,46 +547,7 @@ function reduceHost(
         narrowTab: 'inspector',
       };
     case 'SESSION_META':
-      return {
-        ...state,
-        ...(message.activePresetName !== undefined
-          ? { activePresetName: message.activePresetName }
-          : {}),
-        ...(message.activePresetScope !== undefined
-          ? {
-              activePresetScope:
-                message.activePresetScope === null
-                  ? undefined
-                  : message.activePresetScope,
-            }
-          : {}),
-        ...(message.activePresetFilePath !== undefined
-          ? {
-              activePresetFilePath:
-                message.activePresetFilePath === null
-                  ? undefined
-                  : message.activePresetFilePath,
-            }
-          : {}),
-        ...(message.outputFormat !== undefined
-          ? { outputFormat: message.outputFormat }
-          : {}),
-        ...(message.gitAvailable !== undefined
-          ? { gitAvailable: message.gitAvailable }
-          : {}),
-        ...(message.workspaceScopes !== undefined
-          ? { workspaceScopes: message.workspaceScopes }
-          : {}),
-        ...(message.activeWorkspaceScopeId !== undefined
-          ? { activeWorkspaceScopeId: message.activeWorkspaceScopeId }
-          : {}),
-        ...(message.kbSupported !== undefined
-          ? { kbSupported: message.kbSupported }
-          : {}),
-        ...(message.knowledgeBases !== undefined
-          ? { knowledgeBases: message.knowledgeBases }
-          : {}),
-      };
+      return applySessionMeta(state, message);
     case 'KNOWLEDGE_BASES_UPDATED':
       return {
         ...state,
@@ -603,6 +565,75 @@ function reduceHost(
   }
 }
 
+function applySessionMeta(
+  state: BuilderState,
+  message: Extract<HostToWebviewMessage, { type: 'SESSION_META' }>,
+): BuilderState {
+  const nextGitAvailable =
+    message.gitAvailable !== undefined
+      ? message.gitAvailable
+      : state.gitAvailable;
+  const limits = limitsFromConfig(state.config);
+  const files =
+    message.gitAvailable === false
+      ? state.files.map((file) =>
+          file.draft.mode === 'diff'
+            ? {
+                ...file,
+                draft: syncSizeAck(
+                  applyRequestedMode(
+                    file.draft,
+                    'diff',
+                    state.customRoot,
+                    false,
+                  ),
+                  limits,
+                ),
+              }
+            : file,
+        )
+      : state.files;
+  return {
+    ...state,
+    files,
+    gitAvailable: nextGitAvailable,
+    ...(message.activePresetName !== undefined
+      ? { activePresetName: message.activePresetName }
+      : {}),
+    ...(message.activePresetScope !== undefined
+      ? {
+          activePresetScope:
+            message.activePresetScope === null
+              ? undefined
+              : message.activePresetScope,
+        }
+      : {}),
+    ...(message.activePresetFilePath !== undefined
+      ? {
+          activePresetFilePath:
+            message.activePresetFilePath === null
+              ? undefined
+              : message.activePresetFilePath,
+        }
+      : {}),
+    ...(message.outputFormat !== undefined
+      ? { outputFormat: message.outputFormat }
+      : {}),
+    ...(message.workspaceScopes !== undefined
+      ? { workspaceScopes: message.workspaceScopes }
+      : {}),
+    ...(message.activeWorkspaceScopeId !== undefined
+      ? { activeWorkspaceScopeId: message.activeWorkspaceScopeId }
+      : {}),
+    ...(message.kbSupported !== undefined
+      ? { kbSupported: message.kbSupported }
+      : {}),
+    ...(message.knowledgeBases !== undefined
+      ? { knowledgeBases: message.knowledgeBases }
+      : {}),
+  };
+}
+
 function applyHostError(
   state: BuilderState,
   message: Extract<HostToWebviewMessage, { type: 'HOST_ERROR' }>,
@@ -611,6 +642,15 @@ function applyHostError(
     return { ...state, hostError: message.message };
   }
   const path = message.workspaceRelPath;
+  const target = state.files.find(
+    (file) => file.draft.workspaceRelPath === path,
+  );
+  if (
+    target === undefined ||
+    (message.epoch !== undefined && message.epoch !== target.epoch)
+  ) {
+    return state;
+  }
   return {
     ...state,
     hostError: message.message,
@@ -755,7 +795,7 @@ function applyPreset(state: BuilderState, preset: ContextPreset): BuilderState {
     activePartId: isSplit ? (parts[0]?.id ?? '') : '',
     targetPartMaxKB:
       preset.targetPartMaxKB !== undefined
-        ? (roundedPartMaxKB(preset.targetPartMaxKB) ?? state.targetPartMaxKB)
+        ? (normalizePartMaxKB(preset.targetPartMaxKB) ?? state.targetPartMaxKB)
         : state.targetPartMaxKB,
     missingPresetPaths,
     expanded: union(
@@ -927,7 +967,8 @@ function applyCuratedSelection(
     ...(payload.targetPartMaxKB !== undefined
       ? {
           targetPartMaxKB:
-            roundedPartMaxKB(payload.targetPartMaxKB) ?? state.targetPartMaxKB,
+            normalizePartMaxKB(payload.targetPartMaxKB) ??
+            state.targetPartMaxKB,
         }
       : {}),
     expanded: union(
@@ -1075,7 +1116,16 @@ function mergeRangeRows(
   const bySpec = new Map<string, RangeRow>();
   for (const row of current) {
     const spec = canonicalRangeSpec(row.spec);
-    if (bySpec.has(spec)) {
+    if (spec === '') {
+      rows.push({ ...row, spec: '' });
+      continue;
+    }
+    const existing = bySpec.get(spec);
+    if (existing !== undefined) {
+      existing.prependedText = joinRangeNotes(
+        existing.prependedText,
+        row.prependedText,
+      );
       continue;
     }
     const next = { ...row, spec };
@@ -1090,7 +1140,10 @@ function mergeRangeRows(
     const found = bySpec.get(spec);
     if (found !== undefined) {
       if (range.prependedText !== undefined) {
-        found.prependedText = range.prependedText;
+        found.prependedText = joinRangeNotes(
+          found.prependedText,
+          range.prependedText,
+        );
       }
       continue;
     }
@@ -1141,8 +1194,15 @@ function draftFromPreset(
     prependedFileText: entry.prependedFileText ?? '',
     rangeRows:
       entry.mode === 'ranges'
-        ? (entry.ranges ?? []).map((range) =>
-            createRangeRow(range.spec, range.prependedText ?? '', range.anchor),
+        ? mergeRangeRows(
+            (entry.ranges ?? []).map((range) =>
+              createRangeRow(
+                canonicalRangeSpec(range.spec),
+                range.prependedText ?? '',
+                range.anchor,
+              ),
+            ),
+            [],
           )
         : [],
   };
@@ -1235,15 +1295,6 @@ function takePresetFile(
     contentEpoch: -1,
   });
   return path;
-}
-
-/** Round first, then reject a non-positive result so `0.4` cannot become a 0-byte part budget. */
-function roundedPartMaxKB(value: number): number | undefined {
-  if (!Number.isFinite(value)) {
-    return undefined;
-  }
-  const rounded = Math.round(value);
-  return rounded > 0 ? rounded : undefined;
 }
 
 function presetLoadToast(
@@ -1466,7 +1517,7 @@ function applySliceResult(
   return applySliceResults(state, [
     {
       workspaceRelPath: message.workspaceRelPath,
-      token: '',
+      token: message.token,
       ...(message.content !== undefined ? { content: message.content } : {}),
       ...(message.slices !== undefined ? { slices: message.slices } : {}),
       ...(message.totalLines !== undefined
@@ -1519,21 +1570,6 @@ function applySliceResults(
       };
     }),
   };
-}
-
-function applyDiffBase(
-  state: BuilderState,
-  message: Extract<HostToWebviewMessage, { type: 'FILE_DIFF_BASE_RESULT' }>,
-): BuilderState {
-  return applyDiffBaseResults(state, [
-    {
-      workspaceRelPath: message.workspaceRelPath,
-      ref: message.ref,
-      token: '',
-      ...(message.baseText !== undefined ? { baseText: message.baseText } : {}),
-      ...(message.error !== undefined ? { error: message.error } : {}),
-    },
-  ]);
 }
 
 function applyDiffBaseResults(
@@ -1706,6 +1742,7 @@ function clearMovedDiff(draft: FileDraft): FileDraft {
   const next: FileDraft = { ...draft };
   delete next.diffText;
   delete next.diffBaseText;
+  delete next.diffReadError;
   return next;
 }
 
@@ -1918,19 +1955,6 @@ function uniqueSpecs(specs: readonly string[]): string[] {
   return result;
 }
 
-function canonicalRangeSpec(spec: string): string {
-  const trimmed = spec.trim();
-  if (trimmed === '') {
-    return '';
-  }
-  const parsed = parseRangeSpec(trimmed, Number.MAX_SAFE_INTEGER);
-  const header = parsed.ranges[0]?.header;
-  if (parsed.ok && parsed.ranges.length === 1 && header !== undefined) {
-    return header;
-  }
-  return trimmed;
-}
-
 function ownerPartId(state: BuilderState, path: string): string | undefined {
   if (state.presetMode !== 'split') {
     return undefined;
@@ -1987,8 +2011,8 @@ function applyKbDescriptions(
   entries: readonly { workspaceRelPath: string; description: string }[],
   addUnselected: boolean,
 ): BuilderState {
-  const selected = new Set(
-    state.files.map((file) => file.draft.workspaceRelPath),
+  const draftByPath = new Map(
+    state.files.map((file) => [file.draft.workspaceRelPath, file.draft]),
   );
   const overlay = new Map<string, string>();
   const toAdd: string[] = [];
@@ -1999,7 +2023,14 @@ function applyKbDescriptions(
     if (path === '' || description === '') {
       continue;
     }
-    if (selected.has(path)) {
+    const existingDraft = draftByPath.get(path);
+    if (existingDraft !== undefined) {
+      if (
+        existingDraft.sensitive ||
+        matchSensitiveFile(path, state.config.sensitiveFiles) !== undefined
+      ) {
+        continue;
+      }
       overlay.set(path, description);
       continue;
     }
@@ -2010,7 +2041,9 @@ function applyKbDescriptions(
     if (
       node === undefined ||
       node.kind !== 'file' ||
-      !isInsideCustomRoot(node.workspaceRelPath, state.customRoot)
+      !isInsideCustomRoot(node.workspaceRelPath, state.customRoot) ||
+      matchSensitiveFile(node.workspaceRelPath, state.config.sensitiveFiles) !==
+        undefined
     ) {
       continue;
     }
@@ -2026,6 +2059,9 @@ function applyKbDescriptions(
   const limits = limitsFromConfig(withSelection.config);
   let applied = 0;
   const files = withSelection.files.map((file) => {
+    if (file.draft.sensitive) {
+      return file;
+    }
     const description = overlay.get(file.draft.workspaceRelPath);
     if (description === undefined) {
       return file;

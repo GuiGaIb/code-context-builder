@@ -7,6 +7,7 @@ import {
   utf8ByteLength,
 } from '@ccb/core/fileInspector';
 import { formatByteSize, formatTokenEstimate } from '@ccb/core/format';
+import { normalizePartMaxKB } from '@ccb/core/guards';
 import {
   buildBundle,
   splitPartWouldRenderEmpty,
@@ -15,7 +16,11 @@ import {
   type BundleResult,
   type BundleWorkspaceAccess,
 } from './headlessBundler';
-import { fenceFor } from '@ccb/core/markdownGenerator';
+import {
+  fenceFor,
+  sanitizeMarkdownProse,
+  sanitizeMarkdownTitle,
+} from '@ccb/core/markdownGenerator';
 import type { CompiledScrubber } from '@ccb/core/nameScrubber';
 import { normalizeRelativePath } from '@ccb/core/paths';
 import type { CompiledRedactor } from '@ccb/core/secretRedactor';
@@ -140,9 +145,15 @@ export function renderIndexForSplitBundle(
   bundle: SplitBundleResult,
   fileNameForPart: (partIndex: number, partId: string) => string,
   scrubber?: CompiledScrubber,
+  redactor?: CompiledRedactor,
 ): SplitIndexOutput {
-  const text = (value: string): string =>
-    scrubber === undefined ? value : scrubber.scrubText(value).text;
+  const text = (value: string): string => {
+    const redacted =
+      redactor === undefined ? value : redactor.redact(value).text;
+    return scrubber === undefined
+      ? redacted
+      : scrubber.scrubText(redacted).text;
+  };
   const parentTitle = text(bundle.parentTitle);
   const sharedPreamble =
     bundle.sharedPreamble === undefined
@@ -223,11 +234,10 @@ export async function buildSplitBundle(
       ? request.documentTitle.trim()
       : config.documentTitle;
   const sharedPreamble = normalizeOptionalText(request.documentPreamble);
+  const normalizedTargetPartMaxKB = normalizePartMaxKB(request.targetPartMaxKB);
   const targetMaxBytes =
-    request.targetPartMaxKB !== undefined &&
-    Number.isFinite(request.targetPartMaxKB) &&
-    request.targetPartMaxKB > 0
-      ? request.targetPartMaxKB * BYTES_PER_KB
+    normalizedTargetPartMaxKB !== undefined
+      ? normalizedTargetPartMaxKB * BYTES_PER_KB
       : undefined;
 
   if (request.parts.length === 0) {
@@ -378,6 +388,7 @@ export async function buildSplitBundle(
       (partIndex, partId) =>
         splitPartSuggestedFileName(scrubbedTitle, partIndex, partId, format),
       request.scrubber,
+      request.redactor,
     ).content;
   }
   return bundle;
@@ -460,7 +471,7 @@ async function renderSplitParts(
       result.totalDocBytes > targetMaxBytes;
     if (exceedsTargetMaxKB) {
       warnings.push(
-        `Part ${partIndex} (${part.id}) is ${(result.totalDocBytes / BYTES_PER_KB).toFixed(1)} KB, exceeding targetPartMaxKB (${request.targetPartMaxKB} KB).`,
+        `Part ${partIndex} (${part.id}) is ${(result.totalDocBytes / BYTES_PER_KB).toFixed(1)} KB, exceeding targetPartMaxKB (${Math.round(targetMaxBytes / BYTES_PER_KB)} KB).`,
       );
     }
 
@@ -513,11 +524,12 @@ function prefixed(
 }
 
 function renderMarkdownSplitBundleIndex(input: SplitIndexInput): string {
-  const title =
-    input.parentTitle.trim().length > 0
-      ? input.parentTitle.trim()
-      : 'Code Context';
-  const sharedPreamble = normalizeTrimmedText(input.sharedPreamble);
+  const title = sanitizeMarkdownTitle(input.parentTitle, 'Code Context');
+  const rawSharedPreamble = normalizeTrimmedText(input.sharedPreamble);
+  const sharedPreamble =
+    rawSharedPreamble.length > 0
+      ? sanitizeMarkdownProse(rawSharedPreamble)
+      : '';
   const customRoot = normalizeRelativePath(input.customRoot);
   const showRoot = customRoot !== '' && customRoot !== '.';
 
@@ -562,10 +574,11 @@ function renderMarkdownSplitBundleIndex(input: SplitIndexInput): string {
     lines.push(
       `| ${part.partIndex} | ${safeTitle} | \`${fileName}\` | ${part.files.length} | ${formatByteSize(part.bytes)} | ${formatTokenEstimate(part.estimatedTokens)} |`,
     );
-    const note = normalizeTrimmedText(part.preamble);
-    if (note.length > 0) {
+    const rawNote = normalizeTrimmedText(part.preamble);
+    if (rawNote.length > 0) {
+      const safeNote = sanitizeMarkdownProse(rawNote);
       partNotes.push(
-        `- **Part ${part.partIndex} (${part.title}):** ${note.replace(/\n/g, '\n  ')}`,
+        `- **Part ${part.partIndex} (${safeTitle}):** ${safeNote.replace(/\n/g, '\n  ')}`,
       );
     }
     for (const file of part.files) {
@@ -591,8 +604,9 @@ function renderMarkdownSplitBundleIndex(input: SplitIndexInput): string {
   lines.push('## File-to-Part Map', '');
   for (const part of input.parts) {
     const fileName = input.fileNameForPart(part.partIndex, part.id);
+    const safeTitle = escapeMarkdownTableCell(part.title);
     lines.push(
-      `### Part ${part.partIndex}: ${part.title} (\`${fileName}\`)`,
+      `### Part ${part.partIndex}: ${safeTitle} (\`${fileName}\`)`,
       '',
     );
     const orderedFiles = orderSelectedFiles(part.files);
@@ -608,9 +622,14 @@ function renderMarkdownSplitBundleIndex(input: SplitIndexInput): string {
     }
   }
 
-  const taskInstructions = normalizeTrimmedText(input.taskInstructions);
-  if (taskInstructions.length > 0) {
-    lines.push('## Task Instructions', '', taskInstructions, '');
+  const rawTaskInstructions = normalizeTrimmedText(input.taskInstructions);
+  if (rawTaskInstructions.length > 0) {
+    lines.push(
+      '## Task Instructions',
+      '',
+      sanitizeMarkdownProse(rawTaskInstructions),
+      '',
+    );
   }
 
   return lines.join('\n');
@@ -732,7 +751,7 @@ function scrubSplitIndexInput(
 }
 
 function escapeMarkdownTableCell(value: string): string {
-  return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return value.replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
 }
 
 function wrapCodeBlock(content: string, language: string): string {

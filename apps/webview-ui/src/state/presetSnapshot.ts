@@ -1,4 +1,5 @@
 import { normalizeTrimmedText } from '@ccb/core/fileInspector';
+import { normalizePartMaxKB } from '@ccb/core/guards';
 import { reconcilePartFilePaths } from '@ccb/core/partPaths';
 import { normalizeScrubReplacements } from '@ccb/core/nameScrubber';
 import type { FileDraft } from '@ccb/core/outputState';
@@ -98,12 +99,9 @@ export function presetSnapshot(input: {
     snapshot.parts =
       nonEmptyParts.length > 0 ? nonEmptyParts : parts.slice(0, 1);
     snapshot.files = orderedFiles;
-    if (
-      input.targetPartMaxKB !== undefined &&
-      Number.isFinite(input.targetPartMaxKB) &&
-      input.targetPartMaxKB > 0
-    ) {
-      snapshot.targetPartMaxKB = input.targetPartMaxKB;
+    const targetPartMaxKB = normalizePartMaxKB(input.targetPartMaxKB);
+    if (targetPartMaxKB !== undefined) {
+      snapshot.targetPartMaxKB = targetPartMaxKB;
     }
   }
 
@@ -211,12 +209,9 @@ export function sessionSyncPayload(input: {
   } else if (input.mode === 'standalone') {
     payload.mode = 'standalone';
   }
-  if (
-    input.targetPartMaxKB !== undefined &&
-    Number.isFinite(input.targetPartMaxKB) &&
-    input.targetPartMaxKB > 0
-  ) {
-    payload.targetPartMaxKB = input.targetPartMaxKB;
+  const targetPartMaxKB = normalizePartMaxKB(input.targetPartMaxKB);
+  if (targetPartMaxKB !== undefined) {
+    payload.targetPartMaxKB = targetPartMaxKB;
   }
   if (snapshot.documentPreamble !== undefined) {
     payload.documentPreamble = snapshot.documentPreamble;

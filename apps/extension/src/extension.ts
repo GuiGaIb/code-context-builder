@@ -73,6 +73,7 @@ import {
   workspacePathFromUri,
 } from './host/vscodeWorkspaceFs';
 import { disposeMcpController, startMcpController } from './mcp/mcpController';
+import { resetMcpWriteApprovals } from './mcp/mcpWriteApprovals';
 import { ContextBuilderPanel } from './panel/ContextBuilderPanel';
 import {
   SettingsPanel,
@@ -151,6 +152,16 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('codeContextBuilder.restartMcpServer', () =>
       runCommand(() => restartMcpServer()),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.resetMcpWriteApprovals',
+      () =>
+        runCommand(async () => {
+          await resetMcpWriteApprovals(context.workspaceState);
+          void vscode.window.showInformationMessage(
+            'Cleared saved MCP write approvals for this workspace.',
+          );
+        }),
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.copyActiveContext',

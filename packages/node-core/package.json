@@ -18,8 +18,7 @@
     },
     "./mcp/ideApis": {
       "@ccb/source": "./src/mcp/ideApis.d.ts",
-      "types": "./src/mcp/ideApis.d.ts",
-      "default": "./src/mcp/ideApis.d.ts"
+      "types": "./dist/mcp/ideApis.d.ts"
     },
     "./mcp/*": {
       "@ccb/source": "./src/mcp/*.ts",

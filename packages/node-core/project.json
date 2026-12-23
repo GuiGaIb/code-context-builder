@@ -5,9 +5,23 @@
   "projectType": "library",
   "tags": ["env:node"],
   "targets": {
-    "test-ci": {
+    "build": {
       "executor": "nx:run-commands",
       "dependsOn": ["^build"],
+      "inputs": [
+        "production",
+        "^production",
+        "{workspaceRoot}/apps/extension/package.json",
+        "{workspaceRoot}/scripts/build-lib.mjs"
+      ],
+      "outputs": ["{projectRoot}/dist"],
+      "cache": true,
+      "options": {
+        "command": "node scripts/build-lib.mjs packages/node-core"
+      }
+    },
+    "test-ci": {
+      "executor": "nx:run-commands",
       "inputs": ["default", "^production"],
       "cache": true,
       "options": {

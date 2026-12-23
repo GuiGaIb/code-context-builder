@@ -44,7 +44,9 @@ import type {
   McpCrystallizeResult,
   McpToolHost,
   McpWorkspace,
+  McpWriteApprovalRequest,
 } from '@ccb/node-core/mcp/mcpTools';
+import { confirmMcpWriteApproval, inferActionType } from './mcpWriteApprovals';
 import { createContextMcpServer } from '@ccb/node-core/mcp/mcpTools';
 import {
   disposeMcpHttpServer,
@@ -63,7 +65,6 @@ import {
   setMcpListenPort,
 } from '@ccb/node-core/mcp/mcpSignals';
 
-const MCP_MUTATION_APPROVED_KEY = 'codeContextBuilder.mcpMutationApproved';
 const MCP_DISABLED =
   'Code Context Builder MCP is disabled (codeContextBuilder.mcp.enabled).';
 const NO_WORKSPACE =
@@ -293,7 +294,6 @@ class McpController implements vscode.Disposable {
 
 class ExtensionMcpHost implements McpToolHost {
   private config: ExtensionConfig;
-  private readonly kbStores = new Map<string, KnowledgeBaseStore>();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.config = readExtensionConfig();
@@ -301,7 +301,6 @@ class ExtensionMcpHost implements McpToolHost {
 
   applyConfig(config: ExtensionConfig): void {
     this.config = config;
-    this.kbStores.clear();
     for (const folder of vscode.workspace.workspaceFolders ?? []) {
       getBuilderSession(workspaceFolderKey(folder.uri))?.setConfig(config);
     }
@@ -388,38 +387,28 @@ class ExtensionMcpHost implements McpToolHost {
     if (folder === undefined) {
       return undefined;
     }
-    const key = workspaceFolderKey(folder.uri);
-    const existing = this.kbStores.get(key);
-    if (existing !== undefined) {
-      return existing;
-    }
-    const created = createFolderKnowledgeBaseStore(folder);
-    this.kbStores.set(key, created);
-    return created;
+    return createFolderKnowledgeBaseStore(folder);
   }
 
   async confirmDiskMutation(
     workspaceName: string,
     actionLabel: string,
+    details?: McpWriteApprovalRequest,
   ): Promise<boolean> {
-    if (
-      this.context.workspaceState.get<boolean>(MCP_MUTATION_APPROVED_KEY) ===
-      true
-    ) {
-      return true;
-    }
-    const choice = await vscode.window.showWarningMessage(
-      `Allow MCP agent to run ${actionLabel} in workspace '${workspaceName}'?`,
-      { modal: true },
-      'Allow for Workspace',
-      'Allow Once',
-      'Deny',
+    const request: McpWriteApprovalRequest = details ?? {
+      workspaceName,
+      actionType: inferActionType(actionLabel),
+      actionLabel,
+      targetPath: workspaceName,
+      itemCount: 1,
+      itemUnit: 'file',
+    };
+    return confirmMcpWriteApproval(
+      this.context.workspaceState,
+      (message, options, ...items) =>
+        vscode.window.showWarningMessage(message, options, ...items),
+      request,
     );
-    if (choice === 'Allow for Workspace') {
-      await this.context.workspaceState.update(MCP_MUTATION_APPROVED_KEY, true);
-      return true;
-    }
-    return choice === 'Allow Once';
   }
 
   recordEgress(event: EgressRecordInput): void {

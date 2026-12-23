@@ -41,6 +41,7 @@ export * from './treeSelection';
 export * from './tsconfigAliases';
 export * from './types';
 export * from './unifiedDiff';
+export * from './version';
 export * from './visibleTree';
 export * from './workspaceNode';
 export * from './workspaceScanner';

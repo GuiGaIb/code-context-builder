@@ -5,6 +5,7 @@ import {
   SETTINGS_CATALOG,
   SETTINGS_CATALOG_BY_KEY,
 } from '@ccb/core/settingsCatalog';
+import { MCP_HTTP_SERVER_VERSION } from '@ccb/node-core/mcp/ideRegistration';
 
 interface PackageJsonShape {
   version: string;
@@ -128,7 +129,21 @@ describe('SETTINGS_CATALOG parity with package.json', () => {
     });
   });
 
-  it('bumps extension version to 0.6.0', () => {
-    expect(pkg.version).toBe('0.6.0');
+  it('keeps every workspace package.json and MCP server version in sync', () => {
+    const manifestUrls = [
+      new URL('../../../package.json', import.meta.url),
+      new URL('../../../packages/core/package.json', import.meta.url),
+      new URL('../../../packages/node-core/package.json', import.meta.url),
+      new URL('../../../apps/webview-ui/package.json', import.meta.url),
+      new URL('../package.json', import.meta.url),
+    ];
+    const versions = manifestUrls.map((url) => {
+      const parsed = JSON.parse(readFileSync(fileURLToPath(url), 'utf8')) as {
+        version: string;
+      };
+      return parsed.version;
+    });
+    expect(new Set(versions).size).toBe(1);
+    expect(MCP_HTTP_SERVER_VERSION).toBe(pkg.version);
   });
 });

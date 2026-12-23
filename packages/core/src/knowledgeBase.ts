@@ -6,6 +6,8 @@ import {
   toWorkspaceRelative,
 } from './paths';
 
+export { KB_MULTI_ROOT_MESSAGE } from './version';
+
 export const KB_SCHEMA_VERSION = 1;
 export const KB_MANIFEST_FILENAME = 'manifest.kb.yaml';
 export const KB_ENTRY_EXTENSION = '.kb.md';
@@ -179,11 +181,11 @@ export function parseKbManifest(
     if (typeof raw.name !== 'string') {
       malformed = true;
     } else {
-      name = raw.name.trim();
+      name = raw.name.replace(/\s+/g, ' ').trim();
     }
   }
   if (name === '') {
-    name = fallbackName.trim();
+    name = fallbackName.replace(/\s+/g, ' ').trim();
   }
   if (name === '') {
     return { malformed: true };
@@ -232,7 +234,7 @@ export function serializeKbManifest(manifest: KbManifestDoc): string {
       : undefined;
   const doc: KbManifestDoc = {
     schemaVersion: KB_SCHEMA_VERSION,
-    name: manifest.name.trim(),
+    name: manifest.name.replace(/\s+/g, ' ').trim(),
     ...(description !== undefined && description !== '' ? { description } : {}),
     ...(targetRoot !== undefined && !isGitInternalPath(targetRoot)
       ? { targetRoot }

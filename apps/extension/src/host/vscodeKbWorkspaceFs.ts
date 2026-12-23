@@ -14,16 +14,21 @@ import {
 import {
   createKnowledgeBaseStore,
   KB_SKIP_DIRS,
+  type KbFileStat,
   type KbWorkspaceFs,
   type KnowledgeBaseStore,
 } from '@ccb/node-core/knowledgeBaseStore';
 import { readExtensionConfig } from './extensionConfig';
+import { subscribeKbChanges } from './kbWatcher';
 import {
   joinWorkspaceRelPath,
+  workspaceFolderKey,
   workspacePathFromUri,
 } from './vscodeWorkspaceFs';
 
 const kbChangeListeners = new Set<() => void>();
+const sharedFolderStores = new Map<string, KnowledgeBaseStore>();
+let watcherAttached = false;
 
 export function onDidChangeKnowledgeBases(
   listener: () => void,
@@ -42,13 +47,64 @@ export function emitKnowledgeBasesChanged(): void {
   }
 }
 
+export function invalidateAllKnowledgeBaseStores(): void {
+  for (const store of sharedFolderStores.values()) {
+    store.invalidate();
+  }
+}
+
+function ensureSharedInvalidationHooks(): void {
+  if (watcherAttached) {
+    return;
+  }
+  watcherAttached = true;
+  subscribeKbChanges((uri) => {
+    if (uri === undefined) {
+      invalidateAllKnowledgeBaseStores();
+      return;
+    }
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder === undefined) {
+      invalidateAllKnowledgeBaseStores();
+      return;
+    }
+    const store = sharedFolderStores.get(workspaceFolderKey(folder.uri));
+    if (store === undefined) {
+      return;
+    }
+    const relative = workspacePathFromUri(folder, uri);
+    store.invalidate(relative);
+  });
+  vscode.workspace.onDidChangeConfiguration((event) => {
+    if (event.affectsConfiguration('codeContextBuilder.knowledgeBases')) {
+      invalidateAllKnowledgeBaseStores();
+    }
+  });
+  vscode.workspace.onDidChangeWorkspaceFolders(() => {
+    sharedFolderStores.clear();
+  });
+}
+
+/**
+ * Shared per-folder Knowledge Base store so the panel, sidebar, commands, and MCP tools
+ * reuse one discovery cache invalidated by `kbWatcher`.
+ */
 export function createFolderKnowledgeBaseStore(
   folder: vscode.WorkspaceFolder,
 ): KnowledgeBaseStore {
+  ensureSharedInvalidationHooks();
+  const key = workspaceFolderKey(folder.uri);
+  const existing = sharedFolderStores.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
   const globs = readExtensionConfig().knowledgeBases.globs;
-  return createKnowledgeBaseStore(createVscodeKbWorkspaceFs(folder), {
+  const created = createKnowledgeBaseStore(createVscodeKbWorkspaceFs(folder), {
     globs: globs.length > 0 ? globs : [...DEFAULT_KB_DISCOVERY_GLOBS],
+    sensitiveFiles: () => readExtensionConfig().sensitiveFiles,
   });
+  sharedFolderStores.set(key, created);
+  return created;
 }
 
 /** `vscode.workspace.fs` adapter that walks gitignored `.ccb/kb/` directories. */
@@ -173,6 +229,33 @@ export function createVscodeKbWorkspaceFs(
 
       await walk(cleanDir);
       return found.sort(comparePathSegments);
+    },
+
+    async stat(workspaceRelPath: string): Promise<KbFileStat | undefined> {
+      const relative = toWorkspaceRelative(workspaceRelPath);
+      if (
+        relative === undefined ||
+        relative === '' ||
+        isGitInternalPath(relative)
+      ) {
+        return undefined;
+      }
+      try {
+        const uri = toUri(relative);
+        const stat = await vscode.workspace.fs.stat(uri);
+        if (
+          (stat.type & vscode.FileType.File) === 0 ||
+          (stat.type & vscode.FileType.SymbolicLink) !== 0
+        ) {
+          return undefined;
+        }
+        return { size: stat.size, mtimeMs: stat.mtime };
+      } catch (error) {
+        if (isFileMissing(error) || isNotDirectory(error)) {
+          return undefined;
+        }
+        throw error;
+      }
     },
 
     async readBytes(workspaceRelPath: string): Promise<Uint8Array | undefined> {

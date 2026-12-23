@@ -433,4 +433,29 @@ describe('buildSplitBundle', () => {
       'No preset files remain in any split part.',
     ]);
   });
+
+  it('B1: escapes part titles in split index table, notes, and headings', async () => {
+    const files = { 'src/a.ts': 'export const a = 1;\n' };
+    const tree = await scanned(files);
+    const result = await buildSplitBundle(memoryAccess(files), tree, config(), {
+      policy: 'stateless',
+      documentTitle: 'Split\n## Injected',
+      parts: [
+        {
+          id: 'p1',
+          title: 'Core | Auth\n## Evil',
+          preamble: 'Part note',
+          files: [{ workspaceRelPath: 'src/a.ts', mode: 'full' }],
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    const index = result.indexContent ?? '';
+    expect(index.split('\n')[0]).toBe(
+      '# Split ## Injected — Split Context Index',
+    );
+    expect(index).toContain('| 1 | Core \\| Auth ## Evil |');
+    expect(index).toContain('- **Part 1 (Core \\| Auth ## Evil):** Part note');
+    expect(index).toContain('### Part 1: Core \\| Auth ## Evil (');
+  });
 });

@@ -1,15 +1,28 @@
 import * as vscode from 'vscode';
-import { KB_MANIFEST_FILENAME } from '@ccb/core/knowledgeBase';
+import { matchSensitiveFile } from '@ccb/core/globResolver';
+import {
+  KB_MANIFEST_FILENAME,
+  KB_MULTI_ROOT_MESSAGE,
+} from '@ccb/core/knowledgeBase';
 import { isGitInternalPath, toWorkspaceRelative } from '@ccb/core/paths';
 import type {
   KnowledgeBaseSummary,
   SessionSyncFile,
   SessionSyncPayload,
 } from '@ccb/core/protocol';
+import { readExtensionConfig } from './extensionConfig';
+import {
+  isSensitiveSessionFile,
+  modeSwitchConfirmMessage,
+  planKbOverlay,
+  selectKbEntriesForApply,
+  stalePromptMessage,
+} from './kbApplyPlan';
 import { ensureFolderSession } from './presetCommands';
 import {
   createFolderKnowledgeBaseStore,
   emitKnowledgeBasesChanged,
+  invalidateAllKnowledgeBaseStores,
   kbDirFromManifestUri,
 } from './vscodeKbWorkspaceFs';
 import {
@@ -19,8 +32,7 @@ import {
 import { ContextBuilderPanel } from '../panel/ContextBuilderPanel';
 import type { KbEntryNode, KbRootNode } from '../sidebar/sidebarModels';
 
-const KB_MULTI_ROOT =
-  'Knowledge Bases require a single-folder workspace in v0.6.0.';
+const KB_MULTI_ROOT = KB_MULTI_ROOT_MESSAGE;
 
 export type KbCommandTarget =
   | vscode.Uri
@@ -42,6 +54,7 @@ interface ResolvedKbTarget {
 }
 
 export async function refreshKnowledgeBasesCommand(): Promise<void> {
+  invalidateAllKnowledgeBaseStores();
   emitKnowledgeBasesChanged();
 }
 
@@ -146,50 +159,30 @@ async function stageKnowledgeBase(
 ): Promise<void> {
   const session = ensureFolderSession(context, folder);
   await session.ensureTreeScanned();
-  const usable = kb.entries.filter(
+  const sensitiveFiles = readExtensionConfig().sensitiveFiles;
+  const current = session.snapshot;
+
+  const nonMissing = kb.entries.filter(
     (entry) => entry.status !== 'missing_target',
   );
-  if (usable.length === 0) {
+  if (nonMissing.length === 0) {
     void vscode.window.showWarningMessage(
       `Knowledge Base "${kb.name}" has no readable target files.`,
     );
     return;
   }
 
-  if (mode === 'replace') {
-    await session.ensurePathsInTree(
-      usable.map((entry) => entry.workspaceRelPath),
+  let candidates;
+  if (mode === 'overlay') {
+    const nonSensitivePaths = new Set(
+      current.files
+        .filter((file) => !isSensitiveSessionFile(file, sensitiveFiles))
+        .map((file) => file.workspaceRelPath),
     );
-  }
-
-  const current = session.snapshot;
-  let files: SessionSyncFile[];
-  if (mode === 'replace') {
-    files = usable.map((entry) => ({
-      workspaceRelPath: entry.workspaceRelPath,
-      mode: 'description' as const,
-      description: entry.description,
-      sizeWarningAck: false,
-      gitignoreAck: false,
-    }));
-  } else {
-    const byPath = new Map(
-      usable.map((entry) => [entry.workspaceRelPath, entry]),
+    candidates = nonMissing.filter((entry) =>
+      nonSensitivePaths.has(entry.workspaceRelPath),
     );
-    let matched = 0;
-    files = current.files.map((file) => {
-      const entry = byPath.get(file.workspaceRelPath);
-      if (entry === undefined) {
-        return file;
-      }
-      matched += 1;
-      return {
-        ...file,
-        mode: 'description' as const,
-        description: entry.description,
-      };
-    });
-    if (matched === 0) {
+    if (candidates.length === 0) {
       const choice = await vscode.window.showInformationMessage(
         `No Active Context files match "${kb.name}". Load all Knowledge Base files instead?`,
         'Load Knowledge Base',
@@ -200,6 +193,71 @@ async function stageKnowledgeBase(
       }
       return;
     }
+  } else {
+    candidates = nonMissing.filter(
+      (entry) =>
+        matchSensitiveFile(entry.workspaceRelPath, sensitiveFiles) ===
+        undefined,
+    );
+  }
+
+  const staleCount = candidates.filter(
+    (entry) => entry.status === 'stale',
+  ).length;
+  let includeStale = false;
+  if (staleCount > 0) {
+    const choice = await vscode.window.showWarningMessage(
+      stalePromptMessage(staleCount),
+      'Include',
+      'Skip stale',
+      'Cancel',
+    );
+    if (choice === undefined || choice === 'Cancel') {
+      return;
+    }
+    includeStale = choice === 'Include';
+  }
+
+  const usable = selectKbEntriesForApply(candidates, { includeStale });
+  if (usable.length === 0) {
+    void vscode.window.showInformationMessage(
+      `No fresh Knowledge Base summaries remain in "${kb.name}".`,
+    );
+    return;
+  }
+
+  if (mode === 'replace') {
+    await session.ensurePathsInTree(
+      usable.map((entry) => entry.workspaceRelPath),
+    );
+  }
+
+  let files: SessionSyncFile[];
+  if (mode === 'replace') {
+    files = usable.map((entry) => ({
+      workspaceRelPath: entry.workspaceRelPath,
+      mode: 'description' as const,
+      description: entry.description,
+      sizeWarningAck: false,
+      gitignoreAck: false,
+    }));
+  } else {
+    const plan = planKbOverlay(current.files, usable, sensitiveFiles);
+    if (plan.matchedCount === 0) {
+      return;
+    }
+    if (plan.switchingModeCount > 0) {
+      const confirm = await vscode.window.showWarningMessage(
+        modeSwitchConfirmMessage(plan.switchingModeCount),
+        { modal: true },
+        'Switch & Apply',
+        'Cancel',
+      );
+      if (confirm !== 'Switch & Apply') {
+        return;
+      }
+    }
+    files = plan.files;
   }
 
   const payload: SessionSyncPayload = {

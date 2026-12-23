@@ -44,3 +44,15 @@ export function parseRangeAnchor(value: unknown): RangeAnchor | undefined {
     spanLength: value.spanLength,
   };
 }
+
+/**
+ * Normalize a split-part KB budget: reject non-finite numbers and non-numbers,
+ * round to the nearest integer, and reject anything below 1 KB.
+ */
+export function normalizePartMaxKB(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return undefined;
+  }
+  const rounded = Math.round(value);
+  return rounded >= 1 ? rounded : undefined;
+}

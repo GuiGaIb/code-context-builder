@@ -1,4 +1,5 @@
 import { formatStatusTokenEstimate } from '@ccb/core/format';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import {
   comparePathSegments,
   fileBasename,
@@ -780,7 +781,7 @@ export function projectKnowledgeBasesTree(
       {
         id: 'kb:unsupported',
         kind: 'kb-unsupported',
-        label: 'Knowledge Bases require a single-folder workspace in v0.6.0',
+        label: KB_MULTI_ROOT_MESSAGE,
         tooltip:
           'Open a single-folder workspace to browse and apply Knowledge Bases.',
         contextValue: 'kb.unsupported',

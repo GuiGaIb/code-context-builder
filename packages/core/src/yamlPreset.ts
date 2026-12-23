@@ -1,6 +1,11 @@
 import * as YAML from 'yaml';
 import { normalizeOptionalText } from './fileInspector';
-import { isOutputMode, isRecord, parseRangeAnchor } from './guards';
+import {
+  isOutputMode,
+  isRecord,
+  normalizePartMaxKB,
+  parseRangeAnchor,
+} from './guards';
 import { normalizeScrubReplacements } from './nameScrubber';
 import { isGitInternalPath, toWorkspaceRelative } from './paths';
 import {
@@ -212,12 +217,9 @@ export function parseYamlPreset(
 
   let targetPartMaxKB: number | undefined;
   if (raw.targetPartMaxKB !== undefined) {
-    if (
-      typeof raw.targetPartMaxKB === 'number' &&
-      Number.isFinite(raw.targetPartMaxKB) &&
-      raw.targetPartMaxKB > 0
-    ) {
-      targetPartMaxKB = raw.targetPartMaxKB;
+    const normalized = normalizePartMaxKB(raw.targetPartMaxKB);
+    if (normalized !== undefined) {
+      targetPartMaxKB = normalized;
     } else {
       malformed = true;
     }
@@ -343,6 +345,7 @@ export function parseYamlPreset(
 export function serializeYamlPreset(preset: ContextPreset): string {
   const mode: PresetMode = preset.mode === 'split' ? 'split' : 'standalone';
   const customRoot = toWorkspaceRelative(preset.customRoot) ?? '';
+  const normalizedTargetPartMaxKB = normalizePartMaxKB(preset.targetPartMaxKB);
   const doc: YamlPresetDoc = {
     version: YAML_PRESET_VERSION,
     name: preset.name.trim(),
@@ -352,10 +355,8 @@ export function serializeYamlPreset(preset: ContextPreset): string {
     ...(preset.outputFormat !== undefined
       ? { outputFormat: preset.outputFormat }
       : {}),
-    ...(preset.targetPartMaxKB !== undefined &&
-    Number.isFinite(preset.targetPartMaxKB) &&
-    preset.targetPartMaxKB > 0
-      ? { targetPartMaxKB: preset.targetPartMaxKB }
+    ...(normalizedTargetPartMaxKB !== undefined
+      ? { targetPartMaxKB: normalizedTargetPartMaxKB }
       : {}),
     documentTitle: preset.documentTitle,
   };

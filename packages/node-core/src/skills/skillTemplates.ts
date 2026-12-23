@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sanitizeMcpShortName } from '@ccb/core/config';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 
 export const MANAGED_MARKER = '<!-- code-context-builder:managed -->';
 
@@ -145,8 +146,8 @@ export function renderSkillGeneratorCommand(rawShortName?: string): string {
     '- `save_context_preset` (`workspaceFolder`, `name`, `scope`, `filePath`, `overwrite`, `mode`, `documentTitle`, `documentPreamble`, `taskTemplateId`, `taskCustomText`, `scrubReplacements`, `customRoot`, `targetPartMaxKB`, `targetDirectory`, `outputFormat`, `entries`, `parts`, `openInUi`) — Create or update a preset.',
     '- `crystallize_context_snapshot` (`workspaceFolder`, `source`, `presetName`, `scope`, `filePath`, `outputFormat`, `snapshotsDir`) — Stamp an immutable Git-SHA snapshot.',
     '- `curate_ui_selection` (`workspaceFolder`, `action`, `mode`, `entries`, `parts`, `targetPartMaxKB`, `customRoot`, `documentTitle`, `documentPreamble`, `taskTemplateId`, `taskCustomText`, `scrubReplacements`, `revealPanel`, `outputFormat`) — Stage standalone or split context in the UI.',
-    '- `list_knowledge_bases` (`workspaceFolder`, `kbDir`, `statusFilter`, `includeDescriptions`) — Discover `.ccb/kb/*` Knowledge Bases and SHA-256 staleness status (`fresh`, `stale`, `missing_target`). Single-folder workspaces only in v0.6.0.',
-    '- `upsert_knowledge_base` (`workspaceFolder`, `kbDir`, `slug`, `name`, `description`, `entries`, `deletePaths`, `openInUi`) — Create or update `manifest.kb.yaml` and `*.kb.md` artifacts with fresh SHA-256 hashes. Protected by `mcp.allowPresetMutation` and `mcp.presetMutationPolicy`. Single-folder workspaces only in v0.6.0.',
+    `- \`list_knowledge_bases\` (\`workspaceFolder\`, \`kbDir\`, \`statusFilter\`, \`includeDescriptions\`) — Discover \`.ccb/kb/*\` Knowledge Bases and SHA-256 staleness status (\`fresh\`, \`stale\`, \`missing_target\`). ${KB_MULTI_ROOT_MESSAGE}`,
+    `- \`upsert_knowledge_base\` (\`workspaceFolder\`, \`kbDir\`, \`slug\`, \`name\`, \`description\`, \`entries\`, \`deletePaths\`, \`openInUi\`) — Create or update \`manifest.kb.yaml\` and \`*.kb.md\` artifacts with fresh SHA-256 hashes. Protected by \`mcp.allowPresetMutation\` and \`mcp.presetMutationPolicy\`. ${KB_MULTI_ROOT_MESSAGE}`,
     '',
     '### Artifact Conventions',
     '- **Knowledge Bases:** `.ccb/kb/<slug>/manifest.kb.yaml` (`schemaVersion: 1`, `name`, optional `description`, optional `targetRoot`) and `<targetPath>.kb.md` with YAML frontmatter (`schemaVersion: 1`, `targetPath`, `sourceSha256`, `sourceBytes`, `updatedAt`) + Markdown summary body.',

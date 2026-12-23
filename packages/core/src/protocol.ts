@@ -591,6 +591,10 @@ export type WebviewToHostMessage =
        * The host still blocks a peek of a file the webview says is sensitive.
        */
       includeSensitive?: boolean;
+      /** Echoed on the reply so stale single-file reads can be dropped. */
+      token: string;
+      /** Webview file epoch for this request, echoed on per-file errors. */
+      epoch?: number;
     }
   | { type: 'GET_FILE_CONTENT_SLICES'; items: FileContentSliceRequestItem[] }
   | { type: 'OPEN_FILE_IN_EDITOR'; workspaceRelPath: string }
@@ -606,16 +610,6 @@ export type WebviewToHostMessage =
   | { type: 'SELECT_OPEN_TABS' }
   | { type: 'SELECT_GIT_CHANGES' }
   | { type: 'PICK_GIT_REF_SELECTION' }
-  | {
-      type: 'GET_FILE_DIFF_BASE';
-      workspaceRelPath: string;
-      ref?: string;
-      /**
-       * True when the webview has Sensitive unchecked for this file.
-       * The host still refuses a diff of a file the webview says is sensitive.
-       */
-      includeSensitive?: boolean;
-    }
   | { type: 'GET_FILE_DIFF_BASES'; items: FileDiffBaseRequestItem[] }
   | { type: 'GET_FILE_OUTLINES'; items: FileOutlineRequestItem[] }
   | { type: 'PICK_RELATED_FILES'; workspaceRelPath: string }
@@ -664,7 +658,7 @@ export type HostToWebviewMessage =
       activeWorkspaceScopeId?: string;
       /** tsconfig path aliases used by feature auto-pack. */
       pathAliasScopes?: PathAliasScope[];
-      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces in v0.6.0). */
+      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces). */
       kbSupported?: boolean;
       /** Discovered Knowledge Bases for the active single-folder workspace. */
       knowledgeBases?: KnowledgeBaseSummary[];
@@ -688,6 +682,8 @@ export type HostToWebviewMessage =
       /** Line count from the read that produced `content` or `slices`. */
       totalLines?: number;
       purpose?: ContentReadPurpose;
+      /** Request token echoed so stale single-file replies are dropped. */
+      token: string;
     }
   | { type: 'FILE_SLICE_RESULTS'; items: FileContentSliceResultItem[] }
   | { type: 'CUSTOM_ROOT_UPDATED'; customRoot: string }
@@ -696,7 +692,12 @@ export type HostToWebviewMessage =
   | {
       type: 'HOST_ERROR';
       message: string;
-      /** Set when a file read failed, so the webview can retry that path. */ workspaceRelPath?: string;
+      /** Set when a file read failed, so the webview can retry that path. */
+      workspaceRelPath?: string;
+      /** File epoch of the failed request when `workspaceRelPath` is set. */
+      epoch?: number;
+      /** Request token of the failed request when `workspaceRelPath` is set. */
+      token?: string;
     }
   | {
       type: 'ADD_SELECTED_PATHS';
@@ -704,13 +705,6 @@ export type HostToWebviewMessage =
       toast?: string;
       /** `null` clears the ref back to uncommitted. Omitted leaves the current ref alone. */
       gitDiffBaseRef?: string | null;
-    }
-  | {
-      type: 'FILE_DIFF_BASE_RESULT';
-      workspaceRelPath: string;
-      ref: string;
-      baseText?: string;
-      error?: string;
     }
   | { type: 'FILE_DIFF_BASE_RESULTS'; items: FileDiffBaseResultItem[] }
   | { type: 'FILE_OUTLINE_RESULTS'; items: FileOutlineResultItem[] }
@@ -737,7 +731,7 @@ export type HostToWebviewMessage =
       /** Replaces the scope list when workspace folders are added or removed. */
       workspaceScopes?: WorkspaceScopeOption[];
       activeWorkspaceScopeId?: string;
-      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces in v0.6.0). */
+      /** False when Knowledge Bases are unavailable (e.g. multi-root workspaces). */
       kbSupported?: boolean;
       /** Updated Knowledge Bases when workspace scope changes. */
       knowledgeBases?: KnowledgeBaseSummary[];

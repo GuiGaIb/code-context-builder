@@ -8,7 +8,10 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_KB_DISCOVERY_GLOBS } from '@ccb/core/config';
+import { mapConcurrent } from '@ccb/core/concurrency';
+import { DEFAULT_CONFIG, DEFAULT_KB_DISCOVERY_GLOBS } from '@ccb/core/config';
+import { MAX_RANGED_FILE_BYTES } from '@ccb/core/fileInspector';
+import { matchSensitiveFile } from '@ccb/core/globResolver';
 import {
   KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
@@ -60,11 +63,18 @@ export const KB_SKIP_DIRS = new Set([
   'vendor',
 ]);
 
+const KB_READ_CONCURRENCY = 8;
 const decoder = new TextDecoder('utf-8', { fatal: false });
+
+export interface KbFileStat {
+  size: number;
+  mtimeMs: number;
+}
 
 export interface KbWorkspaceFs {
   listManifestPaths(globs: readonly string[]): Promise<readonly string[]>;
   listEntryPaths(kbDir: string): Promise<readonly string[]>;
+  stat?(workspaceRelPath: string): Promise<KbFileStat | undefined>;
   readBytes(workspaceRelPath: string): Promise<Uint8Array | undefined>;
   writeText(workspaceRelPath: string, content: string): Promise<void>;
   deleteFile?(workspaceRelPath: string): Promise<void>;
@@ -73,6 +83,10 @@ export interface KbWorkspaceFs {
 export interface KnowledgeBaseStoreOptions {
   globs?: readonly string[];
   now?: () => string;
+  /** Glob patterns identifying sensitive files that may never be read, hashed, or stored in a KB. */
+  sensitiveFiles?:
+    | Readonly<Record<string, string>>
+    | (() => Readonly<Record<string, string>>);
 }
 
 export interface UpsertKnowledgeBaseEntryInput {
@@ -88,6 +102,8 @@ export interface UpsertKnowledgeBaseInput {
   entries?: readonly UpsertKnowledgeBaseEntryInput[];
   deletePaths?: readonly string[];
   allowMissingTarget?: boolean;
+  /** Optional per-call sensitive-file rules override. */
+  sensitiveFiles?: Readonly<Record<string, string>>;
 }
 
 export interface UpsertKnowledgeBaseResult {
@@ -103,6 +119,11 @@ export interface KnowledgeBaseStore {
   discover(globs?: readonly string[]): Promise<KnowledgeBaseSummary[]>;
   get(kbDir: string): Promise<KnowledgeBaseSummary | undefined>;
   upsert(input: UpsertKnowledgeBaseInput): Promise<UpsertKnowledgeBaseResult>;
+  /**
+   * Invalidate cached discovery results.
+   * When `changedRelPath` is provided, only KBs tracking or containing that path are reloaded.
+   */
+  invalidate(changedRelPath?: string): void;
 }
 
 export function computeSourceSha256(bytes: Uint8Array): string {
@@ -234,6 +255,22 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
       return found.sort(comparePathSegments);
     },
 
+    async stat(workspaceRelPath: string): Promise<KbFileStat | undefined> {
+      const abs = toAbsolute(workspaceRelPath);
+      try {
+        const stats = await lstat(abs);
+        if (!stats.isFile() || stats.isSymbolicLink()) {
+          return undefined;
+        }
+        return { size: stats.size, mtimeMs: stats.mtimeMs };
+      } catch (error) {
+        if (isNotFoundError(error) || isNotDirError(error)) {
+          return undefined;
+        }
+        throw error;
+      }
+    },
+
     async readBytes(workspaceRelPath: string): Promise<Uint8Array | undefined> {
       const abs = toAbsolute(workspaceRelPath);
       try {
@@ -269,6 +306,18 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
   };
 }
 
+interface HashCacheEntry {
+  size: number;
+  mtimeMs: number;
+  sha256: string;
+}
+
+interface ParsedEntryCandidate {
+  artifactRelPath: string;
+  workspaceRelPath: string;
+  entry: KbEntryDoc;
+}
+
 export function createKnowledgeBaseStore(
   fs: KbWorkspaceFs,
   options: KnowledgeBaseStoreOptions = {},
@@ -278,6 +327,97 @@ export function createKnowledgeBaseStore(
       ? [...options.globs]
       : [...DEFAULT_KB_DISCOVERY_GLOBS];
   const now = options.now ?? (() => new Date().toISOString());
+
+  const hashCache = new Map<string, HashCacheEntry>();
+  let cachedGlobsKey: string | undefined;
+  let cachedByDir: Map<string, KnowledgeBaseSummary> | undefined;
+  const dirtyDirs = new Set<string>();
+  let needsFullRediscovery = true;
+
+  function resolveSensitiveFiles(
+    override?: Readonly<Record<string, string>>,
+  ): Readonly<Record<string, string>> {
+    if (override !== undefined) {
+      return override;
+    }
+    if (typeof options.sensitiveFiles === 'function') {
+      return options.sensitiveFiles();
+    }
+    return options.sensitiveFiles ?? DEFAULT_CONFIG.sensitiveFiles;
+  }
+
+  async function evaluateTargetStatus(
+    workspaceRelPath: string,
+    entry: KbEntryDoc,
+  ): Promise<{ status: KbEntryStatus; currentBytes?: number }> {
+    if (fs.stat !== undefined) {
+      const stats = await fs.stat(workspaceRelPath);
+      if (stats === undefined) {
+        hashCache.delete(workspaceRelPath);
+        return { status: 'missing_target' };
+      }
+      const currentBytes = stats.size;
+      if (stats.size > MAX_RANGED_FILE_BYTES) {
+        return { status: 'stale', currentBytes };
+      }
+      if (entry.sourceSha256 === undefined) {
+        return { status: 'stale', currentBytes };
+      }
+      if (entry.sourceBytes !== undefined && stats.size !== entry.sourceBytes) {
+        return { status: 'stale', currentBytes };
+      }
+      const cached = hashCache.get(workspaceRelPath);
+      let currentHash: string;
+      if (
+        cached !== undefined &&
+        cached.size === stats.size &&
+        cached.mtimeMs === stats.mtimeMs
+      ) {
+        currentHash = cached.sha256;
+      } else {
+        const targetBytes = await fs.readBytes(workspaceRelPath);
+        if (targetBytes === undefined) {
+          hashCache.delete(workspaceRelPath);
+          return { status: 'missing_target' };
+        }
+        if (targetBytes.byteLength > MAX_RANGED_FILE_BYTES) {
+          return { status: 'stale', currentBytes: targetBytes.byteLength };
+        }
+        currentHash = computeSourceSha256(targetBytes);
+        hashCache.set(workspaceRelPath, {
+          size: stats.size,
+          mtimeMs: stats.mtimeMs,
+          sha256: currentHash,
+        });
+      }
+      return {
+        status:
+          entry.sourceSha256.toLowerCase() === currentHash ? 'fresh' : 'stale',
+        currentBytes,
+      };
+    }
+
+    const targetBytes = await fs.readBytes(workspaceRelPath);
+    if (targetBytes === undefined) {
+      return { status: 'missing_target' };
+    }
+    const currentBytes = targetBytes.byteLength;
+    if (currentBytes > MAX_RANGED_FILE_BYTES) {
+      return { status: 'stale', currentBytes };
+    }
+    if (entry.sourceBytes !== undefined && currentBytes !== entry.sourceBytes) {
+      return { status: 'stale', currentBytes };
+    }
+    if (entry.sourceSha256 === undefined) {
+      return { status: 'stale', currentBytes };
+    }
+    const currentHash = computeSourceSha256(targetBytes);
+    return {
+      status:
+        entry.sourceSha256.toLowerCase() === currentHash ? 'fresh' : 'stale',
+      currentBytes,
+    };
+  }
 
   async function loadFromManifest(
     manifestPath: string,
@@ -317,10 +457,8 @@ export function createKnowledgeBaseStore(
       comparePathSegments,
     );
     const kbPrefix = `${kbDir}/`;
-    const entries: KbEntrySummary[] = [];
-    let staleCount = 0;
-    let missingCount = 0;
 
+    const validEntryPaths: string[] = [];
     for (const rawEntryPath of entryPaths) {
       const artifactRelPath = toWorkspaceRelative(rawEntryPath);
       if (
@@ -331,69 +469,114 @@ export function createKnowledgeBaseStore(
       ) {
         continue;
       }
+      validEntryPaths.push(artifactRelPath);
+    }
 
-      const entryBytes = await fs.readBytes(artifactRelPath);
-      if (entryBytes === undefined) {
-        continue;
-      }
-
-      const fallbackTargetPath = artifactRelPath.startsWith(kbPrefix)
-        ? artifactRelPath.slice(kbPrefix.length, -KB_ENTRY_EXTENSION.length)
-        : undefined;
-      const parsedEntry = parseKbEntry(
-        decoder.decode(entryBytes),
-        fallbackTargetPath,
-      );
-      if (parsedEntry.malformed) {
-        malformed = true;
-      }
-      if (parsedEntry.entry === undefined) {
-        continue;
-      }
-
-      const workspaceRelPath = resolveKbWorkspacePath(
-        anchorRoot,
-        parsedEntry.entry.targetPath,
-      );
-      if (workspaceRelPath === undefined) {
-        malformed = true;
-        continue;
-      }
-
-      const targetBytes = await fs.readBytes(workspaceRelPath);
-      let status: KbEntryStatus;
-      let currentBytes: number | undefined;
-      if (targetBytes === undefined) {
-        status = 'missing_target';
-        missingCount += 1;
-      } else {
-        currentBytes = targetBytes.byteLength;
-        const currentHash = computeSourceSha256(targetBytes);
-        if (
-          parsedEntry.entry.sourceSha256 !== undefined &&
-          parsedEntry.entry.sourceSha256.toLowerCase() === currentHash
-        ) {
-          status = 'fresh';
-        } else {
-          status = 'stale';
-          staleCount += 1;
-        }
-      }
-
-      entries.push({
-        targetPath: parsedEntry.entry.targetPath,
-        workspaceRelPath,
+    const parsedResults = await mapConcurrent(
+      validEntryPaths,
+      KB_READ_CONCURRENCY,
+      async (
         artifactRelPath,
-        description: parsedEntry.entry.description,
-        status,
-        ...(parsedEntry.entry.sourceBytes !== undefined
-          ? { sourceBytes: parsedEntry.entry.sourceBytes }
-          : {}),
-        ...(currentBytes !== undefined ? { currentBytes } : {}),
-        ...(parsedEntry.entry.updatedAt !== undefined
-          ? { updatedAt: parsedEntry.entry.updatedAt }
-          : {}),
-      });
+      ): Promise<{ candidate?: ParsedEntryCandidate; malformed: boolean }> => {
+        const entryBytes = await fs.readBytes(artifactRelPath);
+        if (entryBytes === undefined) {
+          return { malformed: false };
+        }
+        const fallbackTargetPath = artifactRelPath.startsWith(kbPrefix)
+          ? artifactRelPath.slice(kbPrefix.length, -KB_ENTRY_EXTENSION.length)
+          : undefined;
+        const parsedEntry = parseKbEntry(
+          decoder.decode(entryBytes),
+          fallbackTargetPath,
+        );
+        if (parsedEntry.entry === undefined) {
+          return { malformed: parsedEntry.malformed };
+        }
+        const workspaceRelPath = resolveKbWorkspacePath(
+          anchorRoot,
+          parsedEntry.entry.targetPath,
+        );
+        if (workspaceRelPath === undefined) {
+          return { malformed: true };
+        }
+        return {
+          candidate: {
+            artifactRelPath,
+            workspaceRelPath,
+            entry: parsedEntry.entry,
+          },
+          malformed: parsedEntry.malformed,
+        };
+      },
+    );
+
+    const byTarget = new Map<string, ParsedEntryCandidate>();
+    for (const item of parsedResults) {
+      if (item.malformed) {
+        malformed = true;
+      }
+      if (item.candidate === undefined) {
+        continue;
+      }
+      const existing = byTarget.get(item.candidate.workspaceRelPath);
+      if (existing === undefined) {
+        byTarget.set(item.candidate.workspaceRelPath, item.candidate);
+        continue;
+      }
+      malformed = true;
+      const expectedExistingPath = kbEntryFilePath(
+        kbDir,
+        existing.entry.targetPath,
+      );
+      const expectedCandidatePath = kbEntryFilePath(
+        kbDir,
+        item.candidate.entry.targetPath,
+      );
+      const existingCanonical =
+        existing.artifactRelPath === expectedExistingPath;
+      const candidateCanonical =
+        item.candidate.artifactRelPath === expectedCandidatePath;
+      if (!existingCanonical && candidateCanonical) {
+        byTarget.set(item.candidate.workspaceRelPath, item.candidate);
+      }
+    }
+
+    const dedupedCandidates = [...byTarget.values()];
+    const entries = await mapConcurrent(
+      dedupedCandidates,
+      KB_READ_CONCURRENCY,
+      async (candidate): Promise<KbEntrySummary> => {
+        const evaluated = await evaluateTargetStatus(
+          candidate.workspaceRelPath,
+          candidate.entry,
+        );
+        return {
+          targetPath: candidate.entry.targetPath,
+          workspaceRelPath: candidate.workspaceRelPath,
+          artifactRelPath: candidate.artifactRelPath,
+          description: candidate.entry.description,
+          status: evaluated.status,
+          ...(candidate.entry.sourceBytes !== undefined
+            ? { sourceBytes: candidate.entry.sourceBytes }
+            : {}),
+          ...(evaluated.currentBytes !== undefined
+            ? { currentBytes: evaluated.currentBytes }
+            : {}),
+          ...(candidate.entry.updatedAt !== undefined
+            ? { updatedAt: candidate.entry.updatedAt }
+            : {}),
+        };
+      },
+    );
+
+    let staleCount = 0;
+    let missingCount = 0;
+    for (const entry of entries) {
+      if (entry.status === 'stale') {
+        staleCount += 1;
+      } else if (entry.status === 'missing_target') {
+        missingCount += 1;
+      }
     }
 
     entries.sort((left, right) =>
@@ -426,27 +609,128 @@ export function createKnowledgeBaseStore(
     return run;
   }
 
+  function sortedCachedResults(): KnowledgeBaseSummary[] {
+    if (cachedByDir === undefined) {
+      return [];
+    }
+    return [...cachedByDir.values()].sort((left, right) =>
+      comparePathSegments(left.kbDir, right.kbDir),
+    );
+  }
+
+  function invalidate(changedRelPath?: string): void {
+    if (changedRelPath === undefined) {
+      needsFullRediscovery = true;
+      dirtyDirs.clear();
+      hashCache.clear();
+      return;
+    }
+    const rel = toWorkspaceRelative(changedRelPath);
+    if (rel === undefined || rel === '') {
+      needsFullRediscovery = true;
+      dirtyDirs.clear();
+      hashCache.clear();
+      return;
+    }
+    hashCache.delete(rel);
+    const relPrefix = `${rel}/`;
+    for (const cachedPath of hashCache.keys()) {
+      if (cachedPath.startsWith(relPrefix)) {
+        hashCache.delete(cachedPath);
+      }
+    }
+    if (
+      rel === KB_MANIFEST_FILENAME ||
+      rel.endsWith(`/${KB_MANIFEST_FILENAME}`)
+    ) {
+      needsFullRediscovery = true;
+      return;
+    }
+    if (cachedByDir === undefined) {
+      needsFullRediscovery = true;
+      return;
+    }
+    let matchedKnownKb = false;
+    for (const [kbDir, kb] of cachedByDir) {
+      if (
+        rel === kbDir ||
+        rel.startsWith(`${kbDir}/`) ||
+        kbDir.startsWith(relPrefix)
+      ) {
+        dirtyDirs.add(kbDir);
+        matchedKnownKb = true;
+        continue;
+      }
+      if (
+        kb.entries.some(
+          (entry) =>
+            entry.workspaceRelPath === rel ||
+            entry.workspaceRelPath.startsWith(relPrefix),
+        )
+      ) {
+        dirtyDirs.add(kbDir);
+        matchedKnownKb = true;
+      }
+    }
+    if (!matchedKnownKb && rel.endsWith(KB_ENTRY_EXTENSION)) {
+      needsFullRediscovery = true;
+    }
+  }
+
   return {
+    invalidate,
+
     async discover(globs?: readonly string[]): Promise<KnowledgeBaseSummary[]> {
       const effectiveGlobs =
         globs !== undefined && globs.length > 0 ? globs : defaultGlobs;
-      const manifestPaths = await fs.listManifestPaths(effectiveGlobs);
-      const seenDirs = new Set<string>();
-      const result: KnowledgeBaseSummary[] = [];
+      const globsKey = effectiveGlobs.join('\0');
 
-      for (const manifestPath of manifestPaths) {
-        const kb = await loadFromManifest(manifestPath);
-        if (kb === undefined || seenDirs.has(kb.kbDir)) {
-          continue;
+      if (
+        cachedByDir === undefined ||
+        cachedGlobsKey !== globsKey ||
+        needsFullRediscovery
+      ) {
+        const manifestPaths = await fs.listManifestPaths(effectiveGlobs);
+        const loaded = await mapConcurrent(
+          manifestPaths,
+          KB_READ_CONCURRENCY,
+          (manifestPath) => loadFromManifest(manifestPath),
+        );
+        const nextByDir = new Map<string, KnowledgeBaseSummary>();
+        for (const kb of loaded) {
+          if (kb === undefined || nextByDir.has(kb.kbDir)) {
+            continue;
+          }
+          nextByDir.set(kb.kbDir, kb);
         }
-        seenDirs.add(kb.kbDir);
-        result.push(kb);
+        cachedByDir = nextByDir;
+        cachedGlobsKey = globsKey;
+        needsFullRediscovery = false;
+        dirtyDirs.clear();
+        return sortedCachedResults();
       }
 
-      result.sort((left, right) =>
-        comparePathSegments(left.kbDir, right.kbDir),
-      );
-      return result;
+      if (dirtyDirs.size > 0) {
+        const toReload = [...dirtyDirs];
+        dirtyDirs.clear();
+        const reloaded = await mapConcurrent(
+          toReload,
+          KB_READ_CONCURRENCY,
+          async (kbDir) => ({
+            kbDir,
+            kb: await loadFromManifest(`${kbDir}/${KB_MANIFEST_FILENAME}`),
+          }),
+        );
+        for (const item of reloaded) {
+          if (item.kb === undefined) {
+            cachedByDir.delete(item.kbDir);
+          } else {
+            cachedByDir.set(item.kbDir, item.kb);
+          }
+        }
+      }
+
+      return sortedCachedResults();
     },
 
     async get(kbDir: string): Promise<KnowledgeBaseSummary | undefined> {
@@ -458,7 +742,26 @@ export function createKnowledgeBaseStore(
       ) {
         return undefined;
       }
-      return loadFromManifest(`${cleanDir}/${KB_MANIFEST_FILENAME}`);
+      if (
+        cachedByDir !== undefined &&
+        !needsFullRediscovery &&
+        !dirtyDirs.has(cleanDir) &&
+        cachedByDir.has(cleanDir)
+      ) {
+        return cachedByDir.get(cleanDir);
+      }
+      const loaded = await loadFromManifest(
+        `${cleanDir}/${KB_MANIFEST_FILENAME}`,
+      );
+      if (cachedByDir !== undefined && !needsFullRediscovery) {
+        if (loaded === undefined) {
+          cachedByDir.delete(cleanDir);
+        } else if (cachedByDir.has(cleanDir)) {
+          cachedByDir.set(cleanDir, loaded);
+        }
+        dirtyDirs.delete(cleanDir);
+      }
+      return loaded;
     },
 
     upsert(
@@ -472,6 +775,10 @@ export function createKnowledgeBaseStore(
           );
         }
 
+        const effectiveSensitiveFiles = resolveSensitiveFiles(
+          input.sensitiveFiles,
+        );
+
         const slug = fileBasename(kbDir) || 'default';
         const manifestRelPath = `${kbDir}/${KB_MANIFEST_FILENAME}`;
         const existingBytes = await fs.readBytes(manifestRelPath);
@@ -480,7 +787,7 @@ export function createKnowledgeBaseStore(
             ? parseKbManifest(decoder.decode(existingBytes), slug).manifest
             : undefined;
 
-        const requestedName = input.name?.trim();
+        const requestedName = input.name?.replace(/\s+/g, ' ').trim();
         const name =
           requestedName !== undefined && requestedName !== ''
             ? requestedName
@@ -526,6 +833,15 @@ export function createKnowledgeBaseStore(
           ) {
             throw new Error(
               `Invalid target file path "${entry.workspaceRelPath}". Must be a workspace-relative file outside .git.`,
+            );
+          }
+
+          if (
+            matchSensitiveFile(workspaceRelPath, effectiveSensitiveFiles) !==
+            undefined
+          ) {
+            throw new Error(
+              `Refusing to add sensitive file "${workspaceRelPath}" to Knowledge Base: sensitive files are never read or hashed.`,
             );
           }
 
@@ -629,6 +945,15 @@ export function createKnowledgeBaseStore(
           throw new Error(
             `Failed to reload Knowledge Base manifest at "${manifestRelPath}".`,
           );
+        }
+
+        if (cachedByDir !== undefined) {
+          if (cachedByDir.has(kbDir)) {
+            cachedByDir.set(kbDir, knowledgeBase);
+          } else {
+            needsFullRediscovery = true;
+          }
+          dirtyDirs.delete(kbDir);
         }
 
         return {

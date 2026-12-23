@@ -166,26 +166,40 @@ describe('renderXml', () => {
     );
   });
 
-  it('redacts range code and leaves the note untouched', () => {
+  it('redacts secrets in range code, notes, descriptions, and document-level prose', () => {
     const secret = `sk-${'a'.repeat(20)}`;
     const rendered = renderXml(
-      document([
-        selected({
-          displayRelPath: 'src/auth.ts',
-          mode: 'ranges',
-          languageId: 'ts',
-          content: '',
-          prependedFileText: `note ${secret}`,
-          ranges: [
-            {
-              start: 2,
-              end: 2,
-              header: 'L2',
-              content: `const key = '${secret}';`,
-            },
-          ],
-        }),
-      ]),
+      document(
+        [
+          selected({
+            displayRelPath: 'src/auth.ts',
+            mode: 'ranges',
+            languageId: 'ts',
+            content: '',
+            prependedFileText: `note ${secret}`,
+            ranges: [
+              {
+                start: 2,
+                end: 2,
+                header: 'L2',
+                prependedText: `range note ${secret}`,
+                content: `const key = '${secret}';`,
+              },
+            ],
+          }),
+          selected({
+            displayRelPath: '.env',
+            mode: 'description',
+            redacted: true,
+            description: `sensitive desc ${secret}`,
+          }),
+        ],
+        {
+          documentTitle: `XML Title ${secret}`,
+          documentPreamble: `XML Preamble ${secret}`,
+          taskInstructions: `XML Task ${secret}`,
+        },
+      ),
       compileRedactor({
         enableInlineRedaction: true,
         builtInRedactPatterns: true,
@@ -193,22 +207,40 @@ describe('renderXml', () => {
       }),
     );
 
-    expect(rendered.redactedMatchCount).toBe(1);
+    expect(rendered.redactedMatchCount).toBe(7);
     expect(rendered.redactedMatchesByFile).toEqual([
       {
-        displayRelPath: 'src/auth.ts',
+        displayRelPath: '(document)',
+        redactedMatchCount: 3,
+        occurrences: [
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+        ],
+      },
+      {
+        displayRelPath: '.env',
         redactedMatchCount: 1,
         occurrences: [
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
+        ],
+      },
+      {
+        displayRelPath: 'src/auth.ts',
+        redactedMatchCount: 3,
+        occurrences: [
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
           expect.objectContaining({ line: 2, rule: 'OpenAI/Stripe Key' }),
         ],
       },
     ]);
-    expect(
-      rendered.redactedMatchesByFile[0]?.occurrences?.[0]?.maskedPreview,
-    ).not.toContain(secret);
-    expect(rendered.xml).toContain(`note ${secret}`);
+    expect(rendered.xml).not.toContain(secret);
+    expect(rendered.xml).toContain('title="XML Title &lt;REDACTED&gt;"');
+    expect(rendered.xml).toContain('note &lt;REDACTED&gt;');
+    expect(rendered.xml).toContain('range note &lt;REDACTED&gt;');
+    expect(rendered.xml).toContain('sensitive desc &lt;REDACTED&gt;');
     expect(rendered.xml).toContain("const key = '<REDACTED>';");
-    expect(rendered.xml).not.toContain(`const key = '${secret}'`);
   });
 });
 

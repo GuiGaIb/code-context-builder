@@ -367,7 +367,7 @@ describe('generateMarkdown', () => {
     expect(result.markdown.startsWith('# Code Context\n')).toBe(true);
   });
 
-  it('masks secrets in code and leaves notes and descriptions unchanged', () => {
+  it('masks secrets in code, titles, preambles, task instructions, notes, and descriptions', () => {
     const secret = `sk-${'a'.repeat(20)}`;
     const compiled = compileRedactor({
       enableInlineRedaction: true,
@@ -375,43 +375,103 @@ describe('generateMarkdown', () => {
       redactPatterns: [],
     });
     const result = generateMarkdown(
-      document([
-        selected({
-          displayRelPath: 'src/auth.ts',
-          content: `const key = '${secret}';`,
-          languageId: 'ts',
-          prependedFileText: `keep ${secret}`,
-        }),
-        selected({
-          displayRelPath: 'src/note.ts',
-          mode: 'description',
-          description: `described ${secret}`,
-        }),
-      ]),
+      document(
+        [
+          selected({
+            displayRelPath: 'src/auth.ts',
+            content: `const key = '${secret}';`,
+            languageId: 'ts',
+            prependedFileText: `note ${secret}`,
+          }),
+          selected({
+            displayRelPath: 'src/note.ts',
+            mode: 'description',
+            description: `described ${secret}`,
+          }),
+        ],
+        {
+          documentTitle: `Title ${secret}`,
+          documentPreamble: `Preamble ${secret}`,
+          taskInstructions: `Task ${secret}`,
+        },
+      ),
       compiled,
     );
 
+    expect(result.markdown).not.toContain(secret);
+    expect(result.markdown).toContain('# Title <REDACTED>');
+    expect(result.markdown).toContain('Preamble <REDACTED>');
+    expect(result.markdown).toContain('Task <REDACTED>');
     expect(result.markdown).toContain("const key = '<REDACTED>';");
-    expect(result.markdown).toContain(`keep ${secret}`);
-    expect(result.markdown).toContain(`described ${secret}`);
-    expect(result.markdown).not.toContain(`const key = '${secret}'`);
-    expect(result.redactedMatchCount).toBe(1);
+    expect(result.markdown).toContain('note <REDACTED>');
+    expect(result.markdown).toContain('described <REDACTED>');
+    expect(result.redactedMatchCount).toBe(6);
     expect(result.redactedMatchesByFile).toEqual([
       {
+        displayRelPath: '(document)',
+        redactedMatchCount: 3,
+        occurrences: [
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ rule: 'OpenAI/Stripe Key' }),
+        ],
+      },
+      {
         displayRelPath: 'src/auth.ts',
+        redactedMatchCount: 2,
+        occurrences: [
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
+          expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
+        ],
+      },
+      {
+        displayRelPath: 'src/note.ts',
         redactedMatchCount: 1,
         occurrences: [
           expect.objectContaining({ line: 1, rule: 'OpenAI/Stripe Key' }),
         ],
       },
-      { displayRelPath: 'src/note.ts', redactedMatchCount: 0 },
     ]);
-    expect(
-      result.redactedMatchesByFile[0]?.occurrences?.[0]?.maskedPreview,
-    ).toContain('<REDACTED>');
-    expect(
-      result.redactedMatchesByFile[0]?.occurrences?.[0]?.maskedPreview,
-    ).not.toContain(secret);
+    for (const file of result.redactedMatchesByFile) {
+      for (const occ of file.occurrences ?? []) {
+        expect(occ.maskedPreview).toContain('<REDACTED>');
+        expect(occ.maskedPreview).not.toContain(secret);
+      }
+    }
+  });
+
+  it('prevents prose fields with fences, headings, and rules from breaking Markdown structure', () => {
+    const result = generateMarkdown(
+      document(
+        [
+          selected({
+            displayRelPath: 'a.ts',
+            mode: 'description',
+            description: '```ts\nconst evil = 1;\n## Task Instructions\n---',
+          }),
+          selected({
+            displayRelPath: 'b.ts',
+            content: 'export const ok = true;\n',
+            languageId: 'ts',
+          }),
+        ],
+        {
+          documentTitle: 'My KB\n## Injected Heading',
+          taskInstructions: 'Review carefully.',
+        },
+      ),
+    );
+
+    // One-line H1 with collapsed whitespace
+    expect(result.markdown.split('\n')[0]).toBe('# My KB ## Injected Heading');
+    // Exactly one real `## Task Instructions` heading
+    expect(result.markdown.match(/^## Task Instructions$/gm)).toHaveLength(1);
+    // The description's fence is wrapped in a 4-backtick outer fence and closed before `### \`b.ts\``
+    const bHeadingIndex = result.markdown.indexOf('### `b.ts`');
+    expect(bHeadingIndex).toBeGreaterThan(0);
+    const beforeB = result.markdown.slice(0, bHeadingIndex);
+    // Count outer 4-backtick fence lines before b.ts — must be balanced (2)
+    expect(beforeB.match(/^````$/gm)).toHaveLength(2);
   });
 
   it('returns the XML body from the markdown field when outputFormat is xml', () => {

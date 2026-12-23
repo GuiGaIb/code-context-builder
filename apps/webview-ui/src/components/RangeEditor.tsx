@@ -8,7 +8,7 @@ import {
   type FileDraft,
   type RangeRow,
 } from '@ccb/core/outputState';
-import { parseRangeSpec } from '@ccb/core/rangeParser';
+import { canonicalRangeSpec, parseRangeSpec } from '@ccb/core/rangeParser';
 import { CodePeekPicker } from './CodePeekPicker';
 import { Badge } from './ui/Badge';
 
@@ -27,6 +27,9 @@ export function RangeEditor(props: RangeEditorProps) {
   const [quick, setQuick] = useState('');
   const [quickError, setQuickError] = useState<string | undefined>(undefined);
   const [peekOpen, setPeekOpen] = useState(false);
+  const [editing, setEditing] = useState<
+    { id: string; value: string } | undefined
+  >(undefined);
   const totalLines = props.draft.metadata?.totalLines ?? 0;
   const deferred =
     props.draft.metadata?.linesDeferred === true && totalLines === 0;
@@ -35,10 +38,16 @@ export function RangeEditor(props: RangeEditorProps) {
   const canMerge = canMergeAdjacentRanges(props.draft.rangeRows, parseTotal);
 
   function addSpec(spec: string): void {
-    if (props.draft.rangeRows.some((row) => row.spec.trim() === spec)) {
+    const canonical = canonicalRangeSpec(spec);
+    if (
+      canonical === '' ||
+      props.draft.rangeRows.some(
+        (row) => canonicalRangeSpec(row.spec) === canonical,
+      )
+    ) {
       return;
     }
-    props.onChange([...props.draft.rangeRows, createRangeRow(spec)]);
+    props.onChange([...props.draft.rangeRows, createRangeRow(canonical)]);
   }
 
   function openCodePeek(): void {
@@ -118,7 +127,8 @@ export function RangeEditor(props: RangeEditorProps) {
         />
       ) : null}
       {props.draft.rangeRows.map((row, index) => {
-        const parsed = parseRangeSpec(row.spec, parseTotal);
+        const displaySpec = editing?.id === row.id ? editing.value : row.spec;
+        const parsed = parseRangeSpec(displaySpec, parseTotal);
         const notice = describeRangeDrift(row);
         const isGuardedDrift =
           notice !== undefined &&
@@ -130,15 +140,52 @@ export function RangeEditor(props: RangeEditorProps) {
             <div className="inline-fields">
               <input
                 aria-label={`Range ${index + 1}`}
-                value={row.spec}
+                value={displaySpec}
+                onFocus={() => {
+                  setEditing({ id: row.id, value: row.spec });
+                }}
                 onChange={(event) => {
+                  const raw = event.target.value;
+                  setEditing({ id: row.id, value: raw });
+                  const canonical = canonicalRangeSpec(raw);
+                  const collides =
+                    canonical !== '' &&
+                    props.draft.rangeRows.some(
+                      (entry) =>
+                        entry.id !== row.id &&
+                        canonicalRangeSpec(entry.spec) === canonical,
+                    );
+                  if (collides) {
+                    return;
+                  }
                   props.onChange(
                     props.draft.rangeRows.map((entry) =>
                       entry.id === row.id
                         ? {
                             id: entry.id,
-                            spec: event.target.value,
+                            spec: raw,
                             prependedText: entry.prependedText,
+                          }
+                        : entry,
+                    ),
+                  );
+                }}
+                onBlur={(event) => {
+                  const canonical = canonicalRangeSpec(event.target.value);
+                  setEditing((current) =>
+                    current?.id === row.id ? undefined : current,
+                  );
+                  props.onChange(
+                    props.draft.rangeRows.map((entry) =>
+                      entry.id === row.id
+                        ? {
+                            id: entry.id,
+                            spec: canonical,
+                            prependedText: entry.prependedText,
+                            ...(entry.spec === canonical &&
+                            entry.anchor !== undefined
+                              ? { anchor: entry.anchor }
+                              : {}),
                           }
                         : entry,
                     ),
