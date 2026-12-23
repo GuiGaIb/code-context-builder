@@ -2,6 +2,7 @@ export * from './nodeWorkspaceFs';
 export * from './BuilderSession';
 export * from './egressLog';
 export * from './headlessBundler';
+export * from './knowledgeBaseStore';
 export * from './skills/skillInstaller';
 export * from './skills/skillTemplates';
 export * from './mcp/ideRegistration';

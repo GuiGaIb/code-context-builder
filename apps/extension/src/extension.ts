@@ -1,4 +1,3 @@
-import * as vscode from 'vscode';
 import {
   rangeSpecsFromSelections,
   type EditorSelectionSpan,
@@ -12,7 +11,33 @@ import {
 import { migrateLegacyJsonPresets } from '@ccb/core/presetMigration';
 import { isGitInternalPath } from '@ccb/core/selection';
 import { scanWorkspace, type WorkspaceNode } from '@ccb/core/workspaceScanner';
+import { getBuilderSession } from '@ccb/node-core/BuilderSession';
+import {
+  copyMcpCliCommand,
+  copyMcpConfig,
+  restartMcpServer,
+} from '@ccb/node-core/mcp/mcpSignals';
+import * as vscode from 'vscode';
+import { pickWorkspaceFolder } from './host/activeSession';
+import {
+  migrateCodeContextDirCommand,
+  offerLegacyCodeContextDirMigration,
+} from './host/ccbMigrationCommand';
+import {
+  CompositeWorkspaceAccess,
+  mountWorkspaceFolders,
+} from './host/compositeWorkspaceFs';
+import { copyActiveContext } from './host/copyActiveContext';
+import { bindEgressLogger, openEgressLog } from './host/egressLogger';
 import { readExtensionConfig } from './host/extensionConfig';
+import {
+  applyKbToActiveContextCommand,
+  loadKbInBuilderCommand,
+  openKbManifestCommand,
+  openKbTargetFileCommand,
+  refreshKnowledgeBasesCommand,
+  type KbCommandTarget,
+} from './host/kbCommands';
 import {
   clearActiveContextCommand,
   copyPresetBundleCommand,
@@ -27,25 +52,6 @@ import {
   type PresetCommandTarget,
 } from './host/presetCommands';
 import {
-  createLegacyMigrationAccess,
-  emitPresetsChanged,
-  hasLegacyJsonPresetsFile,
-} from './host/vscodePresetStore';
-import {
-  CompositeWorkspaceAccess,
-  mountWorkspaceFolders,
-} from './host/compositeWorkspaceFs';
-import {
-  areSameWorkspaceFolders,
-  createVscodeWorkspaceFs,
-  workspaceFolderKey,
-  workspacePathFromUri,
-} from './host/vscodeWorkspaceFs';
-import { copyActiveContext } from './host/copyActiveContext';
-import { bindEgressLogger, openEgressLog } from './host/egressLogger';
-import { pickWorkspaceFolder } from './host/activeSession';
-import { getBuilderSession } from '@ccb/node-core/BuilderSession';
-import {
   installWorkspaceSkillsCommand,
   startSkillProvisioning,
 } from './host/skillCommands';
@@ -55,18 +61,26 @@ import {
 } from './host/snapshotDiff';
 import { SNAPSHOT_DIFF_SCHEME } from './host/snapshotDiffModel';
 import { StatusBarController } from './host/StatusBarController';
-import { disposeMcpController, startMcpController } from './mcp/mcpController';
 import {
-  copyMcpCliCommand,
-  copyMcpConfig,
-  restartMcpServer,
-} from '@ccb/node-core/mcp/mcpSignals';
+  createLegacyMigrationAccess,
+  emitPresetsChanged,
+  hasLegacyJsonPresetsFile,
+} from './host/vscodePresetStore';
+import {
+  areSameWorkspaceFolders,
+  createVscodeWorkspaceFs,
+  workspaceFolderKey,
+  workspacePathFromUri,
+} from './host/vscodeWorkspaceFs';
+import { disposeMcpController, startMcpController } from './mcp/mcpController';
+import { resetMcpWriteApprovals } from './mcp/mcpWriteApprovals';
 import { ContextBuilderPanel } from './panel/ContextBuilderPanel';
 import {
   SettingsPanel,
   type WorkspacePreviewPaths,
 } from './panel/SettingsPanel';
 import { ActiveContextTreeProvider } from './sidebar/ActiveContextTreeProvider';
+import { KnowledgeBasesTreeProvider } from './sidebar/KnowledgeBasesTreeProvider';
 import { PresetsTreeProvider } from './sidebar/PresetsTreeProvider';
 
 const LEGACY_MIGRATION_DISMISSED_KEY =
@@ -75,6 +89,7 @@ const LEGACY_MIGRATION_DISMISSED_KEY =
 export function activate(context: vscode.ExtensionContext): void {
   const activeTreeProvider = new ActiveContextTreeProvider();
   const presetsTreeProvider = new PresetsTreeProvider(context.workspaceState);
+  const knowledgeBasesTreeProvider = new KnowledgeBasesTreeProvider();
   const activeView = vscode.window.createTreeView(
     'codeContextBuilder.activeView',
     {
@@ -89,6 +104,13 @@ export function activate(context: vscode.ExtensionContext): void {
       showCollapseAll: true,
     },
   );
+  const knowledgeBasesView = vscode.window.createTreeView(
+    'codeContextBuilder.knowledgeBasesView',
+    {
+      treeDataProvider: knowledgeBasesTreeProvider,
+      showCollapseAll: true,
+    },
+  );
   const snapshotDiffProvider = new SnapshotDiffContentProvider();
 
   context.subscriptions.push(
@@ -97,8 +119,10 @@ export function activate(context: vscode.ExtensionContext): void {
     startSkillProvisioning(context),
     activeTreeProvider,
     presetsTreeProvider,
+    knowledgeBasesTreeProvider,
     activeView,
     presetsView,
+    knowledgeBasesView,
     snapshotDiffProvider,
     vscode.workspace.registerTextDocumentContentProvider(
       SNAPSHOT_DIFF_SCHEME,
@@ -130,12 +154,54 @@ export function activate(context: vscode.ExtensionContext): void {
       runCommand(() => restartMcpServer()),
     ),
     vscode.commands.registerCommand(
+      'codeContextBuilder.resetMcpWriteApprovals',
+      () =>
+        runCommand(async () => {
+          await resetMcpWriteApprovals(context.workspaceState);
+          void vscode.window.showInformationMessage(
+            'Cleared saved MCP write approvals for this workspace.',
+          );
+        }),
+    ),
+    vscode.commands.registerCommand(
       'codeContextBuilder.copyActiveContext',
       () => runCommand(() => copyActiveContext(context)),
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.migrateLegacyPresets',
-      () => runCommand(() => migrateLegacyPresetsCommand()),
+      (folder?: vscode.WorkspaceFolder) =>
+        runCommand(() => migrateLegacyPresetsCommand(folder)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.migrateCodeContextDir',
+      (folder?: vscode.WorkspaceFolder) =>
+        runCommand(async () => {
+          await migrateCodeContextDirCommand(folder);
+        }),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.refreshKnowledgeBases',
+      () => runCommand(() => refreshKnowledgeBasesCommand()),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.loadKbInBuilder',
+      (target?: KbCommandTarget) =>
+        runCommand(() => loadKbInBuilderCommand(context, target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.applyKbToActiveContext',
+      (target?: KbCommandTarget) =>
+        runCommand(() => applyKbToActiveContextCommand(context, target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.openKbManifest',
+      (target?: KbCommandTarget) =>
+        runCommand(() => openKbManifestCommand(target)),
+    ),
+    vscode.commands.registerCommand(
+      'codeContextBuilder.openKbTargetFile',
+      (target?: KbCommandTarget) =>
+        runCommand(() => openKbTargetFileCommand(target)),
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.openPresetFile',
@@ -193,6 +259,7 @@ export function activate(context: vscode.ExtensionContext): void {
       runCommand(() => {
         activeTreeProvider.refresh();
         presetsTreeProvider.refresh();
+        knowledgeBasesTreeProvider.refresh();
         return Promise.resolve();
       }),
     ),
@@ -215,6 +282,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new StatusBarController(),
   );
   void offerLegacyPresetMigration(context);
+  void offerLegacyCodeContextDirMigration(context);
 }
 
 export async function deactivate(): Promise<void> {
@@ -489,7 +557,7 @@ async function offerLegacyPresetMigration(
       continue;
     }
     const choice = await vscode.window.showInformationMessage(
-      `Code Context Builder found legacy presets in "${folder.name}" (.vscode/code-context-presets.json). Migrate them to .code-context/presets/*.ctx.yaml?`,
+      `Code Context Builder found legacy presets in "${folder.name}" (.vscode/code-context-presets.json). Migrate them to .ccb/presets/*.ctx.yaml?`,
       'Migrate to .ctx.yaml',
       'Dismiss',
     );
@@ -536,7 +604,7 @@ async function collectWorkspacePreviewPaths(): Promise<WorkspacePreviewPaths> {
     return extractPreviewPaths(tree, knownAliases);
   }
 
-  const folder = folders[0]!;
+  const folder = folders[0]!; // test comment
   const existing = getBuilderSession(workspaceFolderKey(folder.uri));
   const tree =
     existing !== undefined

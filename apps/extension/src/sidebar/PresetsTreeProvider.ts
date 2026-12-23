@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
+import {
+  DEFAULT_SNAPSHOTS_DIRECTORY,
+  LEGACY_PRESETS_DIRECTORY,
+  LEGACY_SNAPSHOTS_DIRECTORY,
+} from '@ccb/core/config';
 import { toWorkspaceRelative } from '@ccb/core/paths';
 import { getBuilderSession } from '@ccb/node-core/BuilderSession';
 import { subscribeCtxYamlChanges } from '../host/ctxYamlWatcher';
+import { detectLegacyCodeContextDirsForFolder } from '../host/ccbMigrationCommand';
 import { readExtensionConfig } from '../host/extensionConfig';
 import { SHARED_PRESETS_PATH, type PresetStore } from '@ccb/core/presetStore';
 import {
@@ -92,9 +98,29 @@ export class PresetsTreeProvider
         item.tooltip = element.tooltip;
         item.contextValue = element.contextValue;
         item.iconPath = new vscode.ThemeIcon('warning');
+        const folder = findFolderByKey(element.folderKey);
         item.command = {
           command: 'codeContextBuilder.migrateLegacyPresets',
           title: 'Migrate Legacy Presets',
+          ...(folder !== undefined ? { arguments: [folder] } : {}),
+        };
+        return item;
+      }
+      case 'legacy-ccb-dir-migration': {
+        const item = new vscode.TreeItem(
+          element.label,
+          vscode.TreeItemCollapsibleState.None,
+        );
+        item.id = element.id;
+        item.description = element.description;
+        item.tooltip = element.tooltip;
+        item.contextValue = element.contextValue;
+        item.iconPath = new vscode.ThemeIcon('warning');
+        const folder = findFolderByKey(element.folderKey);
+        item.command = {
+          command: 'codeContextBuilder.migrateCodeContextDir',
+          title: 'Move Legacy .code-context Folder to .ccb',
+          ...(folder !== undefined ? { arguments: [folder] } : {}),
         };
         return item;
       }
@@ -238,11 +264,13 @@ export class PresetsTreeProvider
       folders.map(async (folder) => {
         const folderKey = workspaceFolderKey(folder.uri);
         const store = this.storeFor(folder);
-        const [loaded, hasLegacyJson, snapshots] = await Promise.all([
-          store.load(),
-          hasLegacyJsonPresetsFile(folder),
-          scanSnapshotsDirectory(folder, snapshotsDir),
-        ]);
+        const [loaded, hasLegacyJson, snapshots, legacyDirs] =
+          await Promise.all([
+            store.load(),
+            hasLegacyJsonPresetsFile(folder),
+            scanSnapshotsWithLegacyFallback(folder, snapshotsDir),
+            detectLegacyCodeContextDirsForFolder(folder),
+          ]);
         return {
           folderKey,
           folderName: folder.name,
@@ -250,6 +278,8 @@ export class PresetsTreeProvider
           presetsMalformed: loaded.malformed,
           snapshots,
           hasLegacyJson,
+          hasLegacyCodeContextDir:
+            legacyDirs.hasLegacyPresets || legacyDirs.hasLegacySnapshots,
         };
       }),
     );
@@ -326,15 +356,22 @@ export class PresetsTreeProvider
     const folders = vscode.workspace.workspaceFolders ?? [];
     const snapshotsDir =
       toWorkspaceRelative(readExtensionConfig().snapshots.directory) ??
-      '.code-context/snapshots';
+      DEFAULT_SNAPSHOTS_DIRECTORY;
 
     this.watcherSubscriptions.push(
       subscribeCtxYamlChanges(() => this.scheduleRefresh()),
     );
     for (const folder of folders) {
+      const snapshotDirs = [snapshotsDir];
+      if (snapshotsDir === DEFAULT_SNAPSHOTS_DIRECTORY) {
+        snapshotDirs.push(LEGACY_SNAPSHOTS_DIRECTORY);
+      }
       const patterns = [
         new vscode.RelativePattern(folder, SHARED_PRESETS_PATH),
-        new vscode.RelativePattern(folder, `${snapshotsDir}/**/*`),
+        new vscode.RelativePattern(folder, `${LEGACY_PRESETS_DIRECTORY}/**/*`),
+        ...snapshotDirs.map(
+          (dir) => new vscode.RelativePattern(folder, `${dir}/**/*`),
+        ),
       ];
       for (const pattern of patterns) {
         const watcher = vscode.workspace.createFileSystemWatcher(pattern);
@@ -354,6 +391,38 @@ export class PresetsTreeProvider
     }
     this.watcherSubscriptions = [];
   }
+}
+
+export async function scanSnapshotsWithLegacyFallback(
+  folder: vscode.WorkspaceFolder,
+  rawSnapshotsDir: string,
+): Promise<SnapshotDiskEntry[]> {
+  const primary = await scanSnapshotsDirectory(folder, rawSnapshotsDir);
+  const dirRel = toWorkspaceRelative(rawSnapshotsDir);
+  if (dirRel !== DEFAULT_SNAPSHOTS_DIRECTORY) {
+    return primary;
+  }
+  const legacy = await scanSnapshotsDirectory(
+    folder,
+    LEGACY_SNAPSHOTS_DIRECTORY,
+  );
+  return mergeSnapshotEntries(primary, legacy);
+}
+
+export function mergeSnapshotEntries(
+  primary: readonly SnapshotDiskEntry[],
+  legacy: readonly SnapshotDiskEntry[],
+): SnapshotDiskEntry[] {
+  const seen = new Set(primary.map((entry) => entry.workspaceRelPath));
+  const merged = [...primary];
+  for (const entry of legacy) {
+    if (seen.has(entry.workspaceRelPath)) {
+      continue;
+    }
+    seen.add(entry.workspaceRelPath);
+    merged.push(entry);
+  }
+  return merged;
 }
 
 export async function scanSnapshotsDirectory(

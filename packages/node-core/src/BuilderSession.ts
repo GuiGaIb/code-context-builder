@@ -19,6 +19,7 @@ import {
 } from '@ccb/core/nameScrubber';
 import { resolveTaskInstructions } from '@ccb/core/taskTemplates';
 import type { OutputFormat } from '@ccb/core/types';
+import { normalizePartMaxKB } from '@ccb/core/guards';
 import { reconcilePartFilePaths } from '@ccb/core/partPaths';
 import { isGitInternalPath, toWorkspaceRelative } from '@ccb/core/paths';
 import { findWorkspaceNode } from '@ccb/core/selection';
@@ -314,12 +315,9 @@ export class BuilderSession {
     } else if (payload.mode === 'standalone') {
       next.mode = 'standalone';
     }
-    if (
-      payload.targetPartMaxKB !== undefined &&
-      Number.isFinite(payload.targetPartMaxKB) &&
-      payload.targetPartMaxKB > 0
-    ) {
-      next.targetPartMaxKB = payload.targetPartMaxKB;
+    const targetPartMaxKB = normalizePartMaxKB(payload.targetPartMaxKB);
+    if (targetPartMaxKB !== undefined) {
+      next.targetPartMaxKB = targetPartMaxKB;
     }
     if (payload.gitDiffBaseRef !== undefined) {
       next.gitDiffBaseRef = payload.gitDiffBaseRef;

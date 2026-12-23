@@ -1,4 +1,5 @@
 import { formatStatusTokenEstimate } from '@ccb/core/format';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import {
   comparePathSegments,
   fileBasename,
@@ -7,6 +8,8 @@ import {
 import type {
   ActiveSessionSnapshot,
   ContextPreset,
+  KbEntryStatus,
+  KnowledgeBaseSummary,
   PresetPart,
   SessionSyncFile,
 } from '@ccb/core/protocol';
@@ -80,6 +83,7 @@ export interface PresetsFolderInput {
   presets: readonly ContextPreset[];
   snapshots: readonly SnapshotDiskEntry[];
   hasLegacyJson: boolean;
+  hasLegacyCodeContextDir?: boolean;
   presetsMalformed?: boolean;
 }
 
@@ -101,6 +105,16 @@ export interface LegacyMigrationNode {
   description: string;
   tooltip: string;
   contextValue: 'legacy.migration';
+}
+
+export interface LegacyCcbDirMigrationNode {
+  id: string;
+  kind: 'legacy-ccb-dir-migration';
+  folderKey: string;
+  label: string;
+  description: string;
+  tooltip: string;
+  contextValue: 'legacy-ccb-dir-migration';
 }
 
 export interface PresetsSectionNode {
@@ -185,6 +199,7 @@ export interface PresetsEmptyNode {
 export type PresetsTreeNode =
   | WorkspaceFolderNode
   | LegacyMigrationNode
+  | LegacyCcbDirMigrationNode
   | PresetsSectionNode
   | PresetDirectoryNode
   | PresetItemNode
@@ -192,6 +207,63 @@ export type PresetsTreeNode =
   | SnapshotFolderNode
   | SnapshotFileNode
   | PresetsEmptyNode;
+
+export interface KnowledgeBasesTreeInput {
+  folderCount: number;
+  folderKey?: string;
+  kbs: readonly KnowledgeBaseSummary[];
+}
+
+export interface KbUnsupportedNode {
+  id: string;
+  kind: 'kb-unsupported';
+  label: string;
+  tooltip: string;
+  contextValue: 'kb.unsupported';
+}
+
+export interface KbEmptyNode {
+  id: string;
+  kind: 'kb-empty';
+  label: string;
+  tooltip: string;
+  contextValue: 'kb.empty';
+}
+
+export interface KbRootNode {
+  id: string;
+  kind: 'kb-root';
+  folderKey: string;
+  kbDir: string;
+  kb: KnowledgeBaseSummary;
+  label: string;
+  description: string;
+  tooltip: string;
+  warning: boolean;
+  contextValue: 'kb.root';
+  children: KbEntryNode[];
+}
+
+export interface KbEntryNode {
+  id: string;
+  kind: 'kb-entry';
+  folderKey: string;
+  kbDir: string;
+  targetPath: string;
+  workspaceRelPath: string;
+  artifactRelPath: string;
+  status: KbEntryStatus;
+  label: string;
+  description: string;
+  tooltip: string;
+  contextValue: 'kb.entry';
+}
+
+export type KbTreeNode =
+  | KbUnsupportedNode
+  | KbEmptyNode
+  | KbRootNode
+  | KbEntryNode;
 
 export function projectActiveContextTree(
   input: ActiveContextModelInput,
@@ -334,8 +406,20 @@ function projectFolderChildren(folder: PresetsFolderInput): PresetsTreeNode[] {
       label: 'Migrate Legacy Presets (.json -> *.ctx.yaml)',
       description: 'Click to migrate',
       tooltip:
-        'Convert .vscode/code-context-presets.json into .code-context/presets/*.ctx.yaml files.',
+        'Convert .vscode/code-context-presets.json into .ccb/presets/*.ctx.yaml files.',
       contextValue: 'legacy.migration',
+    });
+  }
+  if (folder.hasLegacyCodeContextDir === true) {
+    nodes.push({
+      id: `legacy-ccb:${folder.folderKey}`,
+      kind: 'legacy-ccb-dir-migration',
+      folderKey: folder.folderKey,
+      label: 'Move Legacy .code-context Folder to .ccb',
+      description: 'Click to migrate',
+      tooltip:
+        'Move .code-context/presets and .code-context/snapshots into .ccb/presets and .ccb/snapshots.',
+      contextValue: 'legacy-ccb-dir-migration',
     });
   }
 
@@ -687,4 +771,118 @@ function buildPartTooltip(
 
 function fileCountText(count: number): string {
   return count === 1 ? '1 file' : `${count} files`;
+}
+
+export function projectKnowledgeBasesTree(
+  input: KnowledgeBasesTreeInput,
+): KbTreeNode[] {
+  if (input.folderCount > 1) {
+    return [
+      {
+        id: 'kb:unsupported',
+        kind: 'kb-unsupported',
+        label: KB_MULTI_ROOT_MESSAGE,
+        tooltip:
+          'Open a single-folder workspace to browse and apply Knowledge Bases.',
+        contextValue: 'kb.unsupported',
+      },
+    ];
+  }
+
+  if (input.folderCount === 0 || input.folderKey === undefined) {
+    return [
+      {
+        id: 'kb:no-workspace',
+        kind: 'kb-empty',
+        label: 'Open a workspace folder',
+        tooltip: 'Open a folder to browse Knowledge Bases (.ccb/kb/).',
+        contextValue: 'kb.empty',
+      },
+    ];
+  }
+
+  if (input.kbs.length === 0) {
+    return [
+      {
+        id: 'kb:empty',
+        kind: 'kb-empty',
+        label: 'No Knowledge Bases found (.ccb/kb/)',
+        tooltip:
+          'Run /ccb-curate-kb or use Save Descriptions to KB... in Code Context Builder to create a Knowledge Base.',
+        contextValue: 'kb.empty',
+      },
+    ];
+  }
+
+  const folderKey = input.folderKey;
+  return input.kbs.map((kb) => kbRootNode(folderKey, kb));
+}
+
+function kbRootNode(folderKey: string, kb: KnowledgeBaseSummary): KbRootNode {
+  const descParts = [`${kb.kbDir} · ${fileCountText(kb.entryCount)}`];
+  if (kb.staleCount > 0) {
+    descParts.push(`${kb.staleCount} stale`);
+  }
+  if (kb.missingCount > 0) {
+    descParts.push(`${kb.missingCount} missing`);
+  }
+  const tooltipLines = [kb.name, `Directory: ${kb.kbDir}`];
+  if (kb.anchorRoot !== '') {
+    tooltipLines.push(`Anchor: ${kb.anchorRoot}`);
+  }
+  if (kb.description !== undefined && kb.description.trim() !== '') {
+    tooltipLines.push('', kb.description.trim());
+  }
+  if (kb.malformed === true) {
+    tooltipLines.push('', 'Some Knowledge Base files could not be parsed.');
+  }
+
+  return {
+    id: `kb:${folderKey}:${kb.kbDir}`,
+    kind: 'kb-root',
+    folderKey,
+    kbDir: kb.kbDir,
+    kb,
+    label: kb.name,
+    description: descParts.join(' · '),
+    tooltip: tooltipLines.join('\n'),
+    warning: kb.staleCount > 0 || kb.missingCount > 0,
+    contextValue: 'kb.root',
+    children: kb.entries.map((entry) => kbEntryNode(folderKey, kb, entry)),
+  };
+}
+
+function kbEntryNode(
+  folderKey: string,
+  kb: KnowledgeBaseSummary,
+  entry: KnowledgeBaseSummary['entries'][number],
+): KbEntryNode {
+  const statusBadge =
+    entry.status === 'stale'
+      ? '[Stale]'
+      : entry.status === 'missing_target'
+        ? '[Missing]'
+        : '[Fresh]';
+  const tooltipLines = [
+    entry.workspaceRelPath,
+    `Artifact: ${entry.artifactRelPath}`,
+    `Status: ${statusBadge}`,
+  ];
+  if (entry.description.trim() !== '') {
+    tooltipLines.push('', entry.description.trim());
+  }
+  return {
+    id: `kb-entry:${folderKey}:${kb.kbDir}:${entry.targetPath}`,
+    kind: 'kb-entry',
+    folderKey,
+    kbDir: kb.kbDir,
+    targetPath: entry.targetPath,
+    workspaceRelPath: entry.workspaceRelPath,
+    artifactRelPath: entry.artifactRelPath,
+    status: entry.status,
+    label: entry.targetPath,
+    description: statusBadge,
+    tooltip: tooltipLines.join('\n'),
+    contextValue: 'kb.entry',
+  };
 }

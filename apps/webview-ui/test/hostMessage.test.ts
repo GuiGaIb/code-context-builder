@@ -14,7 +14,6 @@ const HOST_MESSAGE_TYPES: Record<HostToWebviewMessage['type'], true> = {
   SAVE_SUCCESS: true,
   HOST_ERROR: true,
   ADD_SELECTED_PATHS: true,
-  FILE_DIFF_BASE_RESULT: true,
   FILE_DIFF_BASE_RESULTS: true,
   FILE_OUTLINE_RESULTS: true,
   UPSERT_FILE_RANGES: true,
@@ -24,6 +23,7 @@ const HOST_MESSAGE_TYPES: Record<HostToWebviewMessage['type'], true> = {
   MCP_STATUS: true,
   FOCUS_ISSUES: true,
   SESSION_META: true,
+  KNOWLEDGE_BASES_UPDATED: true,
   PRESET_OVERWRITTEN: true,
   GIT_STATE_CHANGED: true,
 };
@@ -33,6 +33,40 @@ describe('isHostMessage', () => {
     for (const type of Object.keys(HOST_MESSAGE_TYPES)) {
       expect(isHostMessage({ type })).toBe(true);
     }
+  });
+
+  it('accepts Knowledge Base host messages with their payloads', () => {
+    expect(
+      isHostMessage({
+        type: 'KNOWLEDGE_BASES_UPDATED',
+        kbSupported: true,
+        knowledgeBases: [],
+      }),
+    ).toBe(true);
+    expect(
+      isHostMessage({
+        type: 'INIT_STATE',
+        kbSupported: false,
+        knowledgeBases: [],
+      }),
+    ).toBe(true);
+    expect(
+      isHostMessage({
+        type: 'SESSION_META',
+        kbSupported: true,
+        knowledgeBases: [],
+      }),
+    ).toBe(true);
+  });
+
+  it('does not treat webview-to-host Knowledge Base messages as host messages', () => {
+    expect(isHostMessage({ type: 'REQUEST_KNOWLEDGE_BASES' })).toBe(false);
+    expect(
+      isHostMessage({
+        type: 'SAVE_DESCRIPTIONS_TO_KB',
+        payload: { createNew: false, kbDir: '.ccb/kb/default', entries: [] },
+      }),
+    ).toBe(false);
   });
 
   it('rejects primitives, null, a missing type, prototype keys, and unknown types', () => {

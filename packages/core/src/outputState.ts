@@ -8,7 +8,11 @@ import {
 } from './fileInspector';
 import { formatByteSize } from './format';
 import { normalizeRelativePath } from './paths';
-import { formatRangeSpec, parseRangeSpec } from './rangeParser';
+import {
+  canonicalRangeSpec,
+  formatRangeSpec,
+  parseRangeSpec,
+} from './rangeParser';
 import {
   computeRangeAnchor,
   evaluateRangeDrift,
@@ -100,7 +104,7 @@ export interface FileDraft {
   rangeSlices?: readonly LoadedRangeSlice[];
   /** Structural symbol outline extracted by the host when `mode === 'outline'`. */
   outlineText?: string;
-  /** Blob at `diffBaseRef`. Absent until the host answers `GET_FILE_DIFF_BASE`. */
+  /** Blob at `diffBaseRef`. Absent until the host answers `GET_FILE_DIFF_BASES`. */
   diffBaseText?: string;
   /** `HEAD` means uncommitted. Omitted until a diff base arrives. */
   diffBaseRef?: string;
@@ -331,12 +335,42 @@ export function setPrependedFileText(
   return { ...draft, prependedFileText };
 }
 
+/** Join two range notes with `\n`, avoiding duplicates and never dropping a non-empty note. */
+export function joinRangeNotes(a?: string, b?: string): string {
+  const left = a?.trim() ?? '';
+  const right = b?.trim() ?? '';
+  if (left && right) {
+    return left === right ? left : `${left}\n${right}`;
+  }
+  return left || right;
+}
+
 export function setRangeRows(
   draft: FileDraft,
   rangeRows: RangeRow[],
 ): FileDraft {
+  const deduped: RangeRow[] = [];
+  const bySpec = new Map<string, RangeRow>();
+  for (const row of rangeRows) {
+    const spec = canonicalRangeSpec(row.spec);
+    if (spec === '') {
+      deduped.push({ ...row, spec: '' });
+      continue;
+    }
+    const existing = bySpec.get(spec);
+    if (existing !== undefined) {
+      existing.prependedText = joinRangeNotes(
+        existing.prependedText,
+        row.prependedText,
+      );
+      continue;
+    }
+    const next: RangeRow = { ...row, spec };
+    deduped.push(next);
+    bySpec.set(spec, next);
+  }
   return clearReadError(
-    annotateRangeDrift({ ...draft, rangeRows, driftAck: false }),
+    annotateRangeDrift({ ...draft, rangeRows: deduped, driftAck: false }),
   );
 }
 
@@ -424,12 +458,8 @@ export function mergeAdjacentRangeRows(
   let current = first;
 
   const collectNote = (a?: string, b?: string): string | undefined => {
-    const left = a?.trim() ?? '';
-    const right = b?.trim() ?? '';
-    if (left && right) {
-      return left === right ? left : `${left}\n${right}`;
-    }
-    return left || right || undefined;
+    const combined = joinRangeNotes(a, b);
+    return combined === '' ? undefined : combined;
   };
 
   for (let i = 1; i < valid.length; i += 1) {
@@ -545,8 +575,17 @@ export function hydrateRangeRows(
   if (!result.ok) {
     return { rows: [createRangeRow(spec)], errors };
   }
+  const seen = new Set<string>();
+  const rows: RangeRow[] = [];
+  for (const range of result.ranges) {
+    if (seen.has(range.header)) {
+      continue;
+    }
+    seen.add(range.header);
+    rows.push(createRangeRow(range.header));
+  }
   return {
-    rows: result.ranges.map((range) => createRangeRow(range.header)),
+    rows,
     errors: [],
   };
 }

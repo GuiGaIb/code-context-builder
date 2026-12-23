@@ -12,7 +12,6 @@ const HOST_TYPES: Record<HostToWebviewMessage['type'], true> = {
   SAVE_SUCCESS: true,
   HOST_ERROR: true,
   ADD_SELECTED_PATHS: true,
-  FILE_DIFF_BASE_RESULT: true,
   FILE_DIFF_BASE_RESULTS: true,
   FILE_OUTLINE_RESULTS: true,
   UPSERT_FILE_RANGES: true,
@@ -22,6 +21,7 @@ const HOST_TYPES: Record<HostToWebviewMessage['type'], true> = {
   MCP_STATUS: true,
   FOCUS_ISSUES: true,
   SESSION_META: true,
+  KNOWLEDGE_BASES_UPDATED: true,
   PRESET_OVERWRITTEN: true,
   GIT_STATE_CHANGED: true,
 };

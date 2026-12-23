@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { ActiveSessionSnapshot, ContextPreset } from '@ccb/core/protocol';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
+import type {
+  ActiveSessionSnapshot,
+  ContextPreset,
+  KnowledgeBaseSummary,
+} from '@ccb/core/protocol';
 import {
   projectActiveContextTree,
+  projectKnowledgeBasesTree,
   projectPresetsTree,
   type ActivePartNode,
   type PresetsSectionNode,
@@ -401,5 +407,175 @@ describe('projectPresetsTree', () => {
     expect(ids).toContain(
       'part:file:///repo:shared:apps/web/presets/auth.ctx.yaml:schemas',
     );
+  });
+
+  it('shows a legacy .code-context directory migration row beside the JSON migrator', () => {
+    const nodes = projectPresetsTree([
+      {
+        folderKey: 'file:///repo',
+        folderName: 'repo',
+        presets: [],
+        snapshots: [],
+        hasLegacyJson: true,
+        hasLegacyCodeContextDir: true,
+      },
+    ]);
+    expect(nodes[0]).toMatchObject({
+      kind: 'legacy-migration',
+      contextValue: 'legacy.migration',
+    });
+    expect(nodes[1]).toMatchObject({
+      kind: 'legacy-ccb-dir-migration',
+      contextValue: 'legacy-ccb-dir-migration',
+      label: 'Move Legacy .code-context Folder to .ccb',
+    });
+  });
+});
+
+describe('projectKnowledgeBasesTree', () => {
+  const rootKb: KnowledgeBaseSummary = {
+    id: '.ccb/kb/auth',
+    slug: 'auth',
+    kbDir: '.ccb/kb/auth',
+    anchorRoot: '',
+    name: 'Auth & RBAC',
+    description: 'Authentication lifecycle.',
+    entryCount: 2,
+    staleCount: 1,
+    missingCount: 1,
+    entries: [
+      {
+        targetPath: 'src/auth/index.ts',
+        workspaceRelPath: 'src/auth/index.ts',
+        artifactRelPath: '.ccb/kb/auth/src/auth/index.ts.kb.md',
+        description: '- **Role:** Auth middleware.',
+        status: 'stale',
+        sourceBytes: 120,
+        currentBytes: 140,
+      },
+      {
+        targetPath: 'src/auth/session.ts',
+        workspaceRelPath: 'src/auth/session.ts',
+        artifactRelPath: '.ccb/kb/auth/src/auth/session.ts.kb.md',
+        description: '- **Role:** Session store.',
+        status: 'missing_target',
+      },
+    ],
+  };
+
+  const nestedKb: KnowledgeBaseSummary = {
+    id: 'apps/app-a/.ccb/kb/default',
+    slug: 'default',
+    kbDir: 'apps/app-a/.ccb/kb/default',
+    anchorRoot: 'apps/app-a',
+    name: 'App A',
+    entryCount: 1,
+    staleCount: 0,
+    missingCount: 0,
+    entries: [
+      {
+        targetPath: 'src/main.ts',
+        workspaceRelPath: 'apps/app-a/src/main.ts',
+        artifactRelPath: 'apps/app-a/.ccb/kb/default/src/main.ts.kb.md',
+        description: '- **Role:** App entrypoint.',
+        status: 'fresh',
+      },
+    ],
+  };
+
+  it('asks for a workspace folder when none is open', () => {
+    const nodes = projectKnowledgeBasesTree({ folderCount: 0, kbs: [] });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      kind: 'kb-empty',
+      label: 'Open a workspace folder',
+      contextValue: 'kb.empty',
+    });
+  });
+
+  it('disables Knowledge Bases in multi-root workspaces', () => {
+    const nodes = projectKnowledgeBasesTree({
+      folderCount: 2,
+      folderKey: 'file:///app-a',
+      kbs: [rootKb],
+    });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      kind: 'kb-unsupported',
+      label: KB_MULTI_ROOT_MESSAGE,
+      contextValue: 'kb.unsupported',
+    });
+  });
+
+  it('shows an empty-state hint when no Knowledge Bases exist', () => {
+    const nodes = projectKnowledgeBasesTree({
+      folderCount: 1,
+      folderKey: 'file:///repo',
+      kbs: [],
+    });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      kind: 'kb-empty',
+      label: 'No Knowledge Bases found (.ccb/kb/)',
+      contextValue: 'kb.empty',
+    });
+    expect(nodes[0]?.tooltip).toContain('/ccb-curate-kb');
+  });
+
+  it('projects single-root KBs with stale and missing badges', () => {
+    const nodes = projectKnowledgeBasesTree({
+      folderCount: 1,
+      folderKey: 'file:///repo',
+      kbs: [rootKb],
+    });
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0]).toMatchObject({
+      kind: 'kb-root',
+      label: 'Auth & RBAC',
+      description: '.ccb/kb/auth · 2 files · 1 stale · 1 missing',
+      warning: true,
+      contextValue: 'kb.root',
+    });
+    const root = nodes[0];
+    expect(root?.kind).toBe('kb-root');
+    if (root?.kind !== 'kb-root') {
+      return;
+    }
+    expect(root.children).toHaveLength(2);
+    expect(root.children[0]).toMatchObject({
+      kind: 'kb-entry',
+      label: 'src/auth/index.ts',
+      description: '[Stale]',
+      contextValue: 'kb.entry',
+      artifactRelPath: '.ccb/kb/auth/src/auth/index.ts.kb.md',
+    });
+    expect(root.children[1]).toMatchObject({
+      label: 'src/auth/session.ts',
+      description: '[Missing]',
+    });
+  });
+
+  it('projects Nx sub-project KBs with portable targetPath labels', () => {
+    const nodes = projectKnowledgeBasesTree({
+      folderCount: 1,
+      folderKey: 'file:///repo',
+      kbs: [nestedKb],
+    });
+    expect(nodes[0]).toMatchObject({
+      kind: 'kb-root',
+      label: 'App A',
+      description: 'apps/app-a/.ccb/kb/default · 1 file',
+      warning: false,
+    });
+    const root = nodes[0];
+    expect(root?.kind).toBe('kb-root');
+    if (root?.kind !== 'kb-root') {
+      return;
+    }
+    expect(root.children[0]).toMatchObject({
+      label: 'src/main.ts',
+      description: '[Fresh]',
+      workspaceRelPath: 'apps/app-a/src/main.ts',
+    });
   });
 });

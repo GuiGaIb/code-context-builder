@@ -2,7 +2,7 @@
   "name": "code-context-builder",
   "displayName": "Code Context Builder",
   "description": "Select workspace files and copy a structured Markdown context document to the clipboard, and expose that session to local AI assistants through a loopback MCP server.",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "publisher": "GuillermoGarcia",
   "license": "MIT",
   "private": true,
@@ -55,14 +55,22 @@
     "workspaceContains:**/*",
     "onView:codeContextBuilder.activeView",
     "onView:codeContextBuilder.presetsView",
+    "onView:codeContextBuilder.knowledgeBasesView",
     "onCommand:codeContextBuilder.open",
     "onCommand:codeContextBuilder.openWithSelection",
     "onCommand:codeContextBuilder.addEditorSelection",
     "onCommand:codeContextBuilder.copyMcpConfig",
     "onCommand:codeContextBuilder.copyMcpCliCommand",
     "onCommand:codeContextBuilder.restartMcpServer",
+    "onCommand:codeContextBuilder.resetMcpWriteApprovals",
     "onCommand:codeContextBuilder.copyActiveContext",
     "onCommand:codeContextBuilder.migrateLegacyPresets",
+    "onCommand:codeContextBuilder.migrateCodeContextDir",
+    "onCommand:codeContextBuilder.refreshKnowledgeBases",
+    "onCommand:codeContextBuilder.loadKbInBuilder",
+    "onCommand:codeContextBuilder.applyKbToActiveContext",
+    "onCommand:codeContextBuilder.openKbManifest",
+    "onCommand:codeContextBuilder.openKbTargetFile",
     "onCommand:codeContextBuilder.openPresetFile",
     "onCommand:codeContextBuilder.copyPresetBundle",
     "onCommand:codeContextBuilder.exportPresetFiles",
@@ -97,6 +105,10 @@
         {
           "id": "codeContextBuilder.presetsView",
           "name": "Presets & Snapshots"
+        },
+        {
+          "id": "codeContextBuilder.knowledgeBasesView",
+          "name": "Knowledge Bases"
         }
       ]
     },
@@ -128,6 +140,10 @@
         "title": "Code Context: Restart Local MCP Server"
       },
       {
+        "command": "codeContextBuilder.resetMcpWriteApprovals",
+        "title": "Code Context: Reset MCP Write Approvals"
+      },
+      {
         "command": "codeContextBuilder.copyActiveContext",
         "title": "Code Context: Copy Current Bundle to Clipboard",
         "icon": "$(copy)"
@@ -136,6 +152,36 @@
         "command": "codeContextBuilder.migrateLegacyPresets",
         "title": "Code Context: Migrate Legacy JSON Presets to YAML",
         "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "codeContextBuilder.migrateCodeContextDir",
+        "title": "Code Context: Move Legacy .code-context Folder to .ccb",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "codeContextBuilder.refreshKnowledgeBases",
+        "title": "Code Context: Refresh Knowledge Bases",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeContextBuilder.loadKbInBuilder",
+        "title": "Code Context: Load Knowledge Base in Builder",
+        "icon": "$(window)"
+      },
+      {
+        "command": "codeContextBuilder.applyKbToActiveContext",
+        "title": "Code Context: Apply Knowledge Base Summaries to Active Context",
+        "icon": "$(book)"
+      },
+      {
+        "command": "codeContextBuilder.openKbManifest",
+        "title": "Code Context: Open manifest.kb.yaml",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "codeContextBuilder.openKbTargetFile",
+        "title": "Code Context: Open Target Source File",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "codeContextBuilder.openPresetFile",
@@ -241,6 +287,11 @@
           "command": "codeContextBuilder.exportPresetFiles",
           "when": "resourceFilename =~ /\\.ctx\\.yaml$/",
           "group": "codeContextBuilder@3"
+        },
+        {
+          "command": "codeContextBuilder.loadKbInBuilder",
+          "when": "resourceFilename == manifest.kb.yaml",
+          "group": "codeContextBuilder@1"
         }
       ],
       "editor/context": [
@@ -284,6 +335,16 @@
         {
           "command": "codeContextBuilder.openSettings",
           "when": "view == codeContextBuilder.presetsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeContextBuilder.refreshKnowledgeBases",
+          "when": "view == codeContextBuilder.knowledgeBasesView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeContextBuilder.openSettings",
+          "when": "view == codeContextBuilder.knowledgeBasesView",
           "group": "navigation@2"
         }
       ],
@@ -332,6 +393,26 @@
           "command": "codeContextBuilder.compareSnapshot",
           "when": "view == codeContextBuilder.presetsView && viewItem =~ /^snapshot\\.(file|folder)$/",
           "group": "1_actions@1"
+        },
+        {
+          "command": "codeContextBuilder.loadKbInBuilder",
+          "when": "view == codeContextBuilder.knowledgeBasesView && viewItem == kb.root",
+          "group": "inline@1"
+        },
+        {
+          "command": "codeContextBuilder.applyKbToActiveContext",
+          "when": "view == codeContextBuilder.knowledgeBasesView && viewItem == kb.root",
+          "group": "inline@2"
+        },
+        {
+          "command": "codeContextBuilder.openKbManifest",
+          "when": "view == codeContextBuilder.knowledgeBasesView && viewItem == kb.root",
+          "group": "inline@3"
+        },
+        {
+          "command": "codeContextBuilder.openKbTargetFile",
+          "when": "view == codeContextBuilder.knowledgeBasesView && viewItem == kb.entry",
+          "group": "inline@1"
         }
       ],
       "commandPalette": [
@@ -354,6 +435,18 @@
         {
           "command": "codeContextBuilder.refreshSidebar",
           "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.openKbManifest",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.openKbTargetFile",
+          "when": "false"
+        },
+        {
+          "command": "codeContextBuilder.refreshKnowledgeBases",
+          "when": "false"
         }
       ]
     },
@@ -361,6 +454,10 @@
       {
         "fileMatch": "*.ctx.yaml",
         "url": "./schemas/ctx-preset.schema.json"
+      },
+      {
+        "fileMatch": "manifest.kb.yaml",
+        "url": "./schemas/kb-manifest.schema.json"
       }
     ],
     "configuration": {
@@ -501,7 +598,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "Allow AI tools to create or update saved context presets (*.ctx.yaml or workspace state) and crystallize snapshots (save_context_preset, crystallize_context_snapshot). When false, preset writes are denied even if mcp.presetMutationPolicy is prompt or always."
+          "description": "Allow AI tools to create or update saved context presets (*.ctx.yaml or workspace state), crystallize snapshots, and upsert Knowledge Bases (.ccb/kb/). When false, writes are denied even if mcp.presetMutationPolicy is prompt or always."
         },
         "codeContextBuilder.mcp.presetMutationPolicy": {
           "type": "string",
@@ -512,7 +609,7 @@
           ],
           "default": "prompt",
           "scope": "machine",
-          "description": "How MCP preset and snapshot writes are confirmed after allowPresetMutation is on. prompt asks with Allow for Workspace, Allow Once, and Deny. always writes without asking. never denies every write."
+          "description": "How MCP writes to Presets, Snapshots & Knowledge Bases are confirmed after allowPresetMutation is on. prompt asks with Allow for Workspace, Allow Once, and Deny. always writes without asking. never denies every write."
         },
         "codeContextBuilder.mcp.shortName": {
           "type": "string",
@@ -526,14 +623,25 @@
             "type": "string"
           },
           "default": [
-            ".code-context/presets"
+            ".ccb/presets"
           ],
           "description": "Workspace-relative directories searched for *.ctx.yaml presets. New shared presets are written to the first valid directory."
         },
         "codeContextBuilder.snapshots.directory": {
           "type": "string",
-          "default": ".code-context/snapshots",
+          "default": ".ccb/snapshots",
           "description": "Workspace-relative directory where crystallized context snapshots are saved."
+        },
+        "codeContextBuilder.knowledgeBases.globs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".ccb/kb/*",
+            "**/.ccb/kb/*"
+          ],
+          "description": "Workspace-relative directory globs searched for Knowledge Bases containing manifest.kb.yaml (single-folder workspaces)."
         },
         "codeContextBuilder.egressLog.enabled": {
           "type": "boolean",
@@ -544,7 +652,7 @@
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "description": "Automatically keep user-global Cursor slash commands (~/.cursor/commands/ccb-curate.md and ccb-preset.md) up to date on startup when running inside Cursor."
+          "description": "Automatically keep user-global Cursor slash commands (~/.cursor/commands/ccb-curate.md, ccb-preset.md, ccb-curate-kb.md, and ccb-skill.md) up to date on startup when running inside Cursor."
         }
       }
     }

@@ -1,7 +1,12 @@
 import { mapConcurrent } from './concurrency';
 import { DEFAULT_PRESETS_DIRECTORY } from './config';
 import { normalizeOptionalText } from './fileInspector';
-import { isOutputMode, isRecord, parseRangeAnchor } from './guards';
+import {
+  isOutputMode,
+  isRecord,
+  normalizePartMaxKB,
+  parseRangeAnchor,
+} from './guards';
 import { normalizeScrubReplacements } from './nameScrubber';
 import {
   comparePathSegments,
@@ -422,14 +427,11 @@ export function parseSessionSyncPayload(
 
   let targetPartMaxKB: number | undefined;
   if (value.targetPartMaxKB !== undefined) {
-    if (
-      typeof value.targetPartMaxKB !== 'number' ||
-      !Number.isFinite(value.targetPartMaxKB) ||
-      value.targetPartMaxKB <= 0
-    ) {
+    const normalized = normalizePartMaxKB(value.targetPartMaxKB);
+    if (normalized === undefined) {
       return undefined;
     }
-    targetPartMaxKB = value.targetPartMaxKB;
+    targetPartMaxKB = normalized;
   }
 
   const payload: SessionSyncPayload = {
@@ -631,14 +633,11 @@ export function parsePresetSnapshot(
 
   let targetPartMaxKB: number | undefined;
   if (value.targetPartMaxKB !== undefined) {
-    if (
-      typeof value.targetPartMaxKB !== 'number' ||
-      !Number.isFinite(value.targetPartMaxKB) ||
-      value.targetPartMaxKB <= 0
-    ) {
+    const normalized = normalizePartMaxKB(value.targetPartMaxKB);
+    if (normalized === undefined) {
       return undefined;
     }
-    targetPartMaxKB = value.targetPartMaxKB;
+    targetPartMaxKB = normalized;
   }
 
   const seen = new Set<string>();
@@ -955,8 +954,9 @@ function buildPreset(
   if (parts !== undefined) {
     preset.parts = parts;
   }
-  if (snapshot.targetPartMaxKB !== undefined) {
-    preset.targetPartMaxKB = snapshot.targetPartMaxKB;
+  const targetPartMaxKB = normalizePartMaxKB(snapshot.targetPartMaxKB);
+  if (targetPartMaxKB !== undefined) {
+    preset.targetPartMaxKB = targetPartMaxKB;
   }
   if (filePath !== undefined) {
     preset.filePath = filePath;
@@ -1021,8 +1021,9 @@ function normalizePreset(
   if (parts !== undefined) {
     next.parts = parts;
   }
-  if (preset.targetPartMaxKB !== undefined) {
-    next.targetPartMaxKB = preset.targetPartMaxKB;
+  const targetPartMaxKB = normalizePartMaxKB(preset.targetPartMaxKB);
+  if (targetPartMaxKB !== undefined) {
+    next.targetPartMaxKB = targetPartMaxKB;
   }
   if (preset.filePath !== undefined) {
     next.filePath = preset.filePath;
@@ -1202,12 +1203,9 @@ function parseStoredPreset(
 
   let targetPartMaxKB: number | undefined;
   if (value.targetPartMaxKB !== undefined) {
-    if (
-      typeof value.targetPartMaxKB === 'number' &&
-      Number.isFinite(value.targetPartMaxKB) &&
-      value.targetPartMaxKB > 0
-    ) {
-      targetPartMaxKB = value.targetPartMaxKB;
+    const normalized = normalizePartMaxKB(value.targetPartMaxKB);
+    if (normalized !== undefined) {
+      targetPartMaxKB = normalized;
     } else {
       malformed = true;
     }

@@ -1,4 +1,5 @@
 import { sanitizeMcpShortName } from '@ccb/core/config';
+import '@ccb/core/version';
 import type {
   CursorMcpApi,
   IdeDisposable,
@@ -14,7 +15,7 @@ export const MCP_PROVIDER_ID = 'codeContextBuilder.mcpProvider';
 export const MCP_LEGACY_CURSOR_NAME = 'code-context-builder';
 export const MCP_CURSOR_SERVER_NAME = MCP_LEGACY_CURSOR_NAME;
 export const DEFAULT_MCP_SHORT_NAME = 'ccb';
-export const MCP_HTTP_SERVER_VERSION = '0.5.2';
+export const MCP_HTTP_SERVER_VERSION = __CCB_VERSION__;
 
 export interface McpEndpoint {
   url: string;

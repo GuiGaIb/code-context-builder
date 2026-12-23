@@ -33,21 +33,37 @@ export function renderXml(
   redactor?: CompiledRedactor,
   scrubber?: CompiledScrubber,
 ): XmlRenderResult {
-  const scrubText = (value: string): string =>
-    scrubber !== undefined ? scrubber.scrubText(value).text : value;
   const scrubPath = (value: string): string =>
     scrubber !== undefined ? scrubber.scrubPath(value) : value;
+
+  let docRedactedMatchCount = 0;
+  const docOccurrences: RedactionOccurrence[] = [];
+  const takeDocProse = (value: string): string => {
+    if (value.length === 0) {
+      return '';
+    }
+    const processed = redactCode(value, redactor, scrubber);
+    docRedactedMatchCount += processed.matchCount;
+    appendOccurrences(docOccurrences, processed.occurrences);
+    return processed.text;
+  };
 
   const rawTitle =
     document.documentTitle.trim().length > 0
       ? document.documentTitle.trim()
       : 'Code Context';
-  const title = scrubText(rawTitle);
-  const sharedPreamble = scrubText(
+  const title = takeDocProse(rawTitle);
+  const splitAttrs = renderXmlSplitAttributes(
+    document.splitPartMeta,
+    takeDocProse,
+  );
+  const sharedPreamble = takeDocProse(
     normalizeTrimmedText(document.splitPartMeta?.sharedPreamble),
   );
-  const preamble = scrubText(normalizeTrimmedText(document.documentPreamble));
-  const taskInstructions = scrubText(
+  const preamble = takeDocProse(
+    normalizeTrimmedText(document.documentPreamble),
+  );
+  const taskInstructions = takeDocProse(
     normalizeTrimmedText(document.taskInstructions),
   );
   const customRoot = normalizeRelativePath(
@@ -67,12 +83,26 @@ export function renderXml(
     document.treeStyle,
   );
   const rendered = files.map((file) => renderFile(file, redactor, scrubber));
-  const redactedMatchCount = rendered.reduce(
+  const redactedMatchesByFile: FileRedactionCount[] = [];
+  if (docRedactedMatchCount > 0) {
+    redactedMatchesByFile.push({
+      displayRelPath: '(document)',
+      redactedMatchCount: docRedactedMatchCount,
+      ...(docOccurrences.length > 0 ? { occurrences: docOccurrences } : {}),
+    });
+  }
+  for (const file of rendered) {
+    redactedMatchesByFile.push({
+      displayRelPath: file.displayRelPath,
+      redactedMatchCount: file.redactedMatchCount,
+      ...(file.occurrences.length > 0 ? { occurrences: file.occurrences } : {}),
+    });
+  }
+  const redactedMatchCount = redactedMatchesByFile.reduce(
     (sum, file) => sum + file.redactedMatchCount,
     0,
   );
   const rootAttr = showRoot ? ` root="${escapeXml(customRoot)}"` : '';
-  const splitAttrs = renderXmlSplitAttributes(document.splitPartMeta, scrubber);
   const sharedOverview =
     sharedPreamble.length > 0
       ? `<shared_overview>\n${escapeXml(sharedPreamble)}\n</shared_overview>\n`
@@ -104,17 +134,13 @@ export function renderXml(
   return {
     xml,
     redactedMatchCount,
-    redactedMatchesByFile: rendered.map((file) => ({
-      displayRelPath: file.displayRelPath,
-      redactedMatchCount: file.redactedMatchCount,
-      ...(file.occurrences.length > 0 ? { occurrences: file.occurrences } : {}),
-    })),
+    redactedMatchesByFile,
   };
 }
 
 function renderXmlSplitAttributes(
   meta: SplitPartMeta | undefined,
-  scrubber: CompiledScrubber | undefined,
+  takeDocProse: (value: string) => string,
 ): string {
   if (meta === undefined) {
     return '';
@@ -123,10 +149,7 @@ function renderXmlSplitAttributes(
     meta.parentTitle.trim().length > 0
       ? meta.parentTitle.trim()
       : 'Code Context';
-  const parentTitle =
-    scrubber !== undefined
-      ? scrubber.scrubText(rawParentTitle).text
-      : rawParentTitle;
+  const parentTitle = takeDocProse(rawParentTitle);
   return ` part="${meta.partIndex}" total_parts="${meta.totalParts}" parent_title="${escapeXml(parentTitle)}"`;
 }
 
@@ -168,22 +191,28 @@ function renderFile(
   switch (file.mode) {
     case 'full':
     case 'outline': {
-      const code = redactCode(file.content, redactor, scrubber);
-      const note = renderNote(scrubOptional(file.prependedFileText, scrubber));
       const occurrences: RedactionOccurrence[] = [];
+      const note = renderNote(file.prependedFileText, redactor, scrubber);
+      appendOccurrences(occurrences, note.occurrences);
+      const code = redactCode(file.content, redactor, scrubber);
       appendOccurrences(occurrences, code.occurrences);
       return {
         displayRelPath,
-        redactedMatchCount: code.matchCount,
+        redactedMatchCount: note.matchCount + code.matchCount,
         occurrences,
-        text: `<file ${fileAttributes(file, scrubber)}>\n${note}${wrapXmlCode(code.text)}\n</file>\n`,
+        text: `<file ${fileAttributes(file, scrubber)}>\n${note.text}${wrapXmlCode(code.text)}\n</file>\n`,
       };
     }
     case 'ranges': {
       let lines: string[] | undefined;
-      let redactedMatchCount = 0;
       const occurrences: RedactionOccurrence[] = [];
+      const fileNote = renderNote(file.prependedFileText, redactor, scrubber);
+      let redactedMatchCount = fileNote.matchCount;
+      appendOccurrences(occurrences, fileNote.occurrences);
       const ranges = (file.ranges ?? []).map((range) => {
+        const rangeNote = renderNote(range.prependedText, redactor, scrubber);
+        redactedMatchCount += rangeNote.matchCount;
+        appendOccurrences(occurrences, rangeNote.occurrences);
         const body =
           range.content ??
           sliceLines(
@@ -194,15 +223,13 @@ function renderFile(
         const code = redactCode(body, redactor, scrubber);
         redactedMatchCount += code.matchCount;
         appendOccurrences(occurrences, code.occurrences, range.start - 1);
-        const note = renderNote(scrubOptional(range.prependedText, scrubber));
-        return `<range lines="${escapeXml(range.header)}">\n${note}${wrapXmlCode(code.text)}\n</range>\n`;
+        return `<range lines="${escapeXml(range.header)}">\n${rangeNote.text}${wrapXmlCode(code.text)}\n</range>\n`;
       });
-      const note = renderNote(scrubOptional(file.prependedFileText, scrubber));
       return {
         displayRelPath,
         redactedMatchCount,
         occurrences,
-        text: `<file ${fileAttributes(file, scrubber)}>\n${note}${ranges.join('')}</file>\n`,
+        text: `<file ${fileAttributes(file, scrubber)}>\n${fileNote.text}${ranges.join('')}</file>\n`,
       };
     }
     case 'description': {
@@ -210,26 +237,33 @@ function renderFile(
         file.description === undefined
           ? ''
           : normalizeLineEndings(file.description).replace(/\n+$/g, '');
-      const text =
-        scrubber !== undefined ? scrubber.scrubText(rawText).text : rawText;
-      const body = text.length > 0 ? `${escapeXml(text)}\n` : '';
+      const occurrences: RedactionOccurrence[] = [];
+      let redactedMatchCount = 0;
+      let body = '';
+      if (rawText.length > 0) {
+        const processed = redactCode(rawText, redactor, scrubber);
+        redactedMatchCount = processed.matchCount;
+        appendOccurrences(occurrences, processed.occurrences);
+        body = `${escapeXml(processed.text)}\n`;
+      }
       return {
         displayRelPath,
-        redactedMatchCount: 0,
-        occurrences: [],
+        redactedMatchCount,
+        occurrences,
         text: `<file ${fileAttributes(file, scrubber)}>\n${body}</file>\n`,
       };
     }
     case 'diff': {
-      const code = redactCode(file.content, redactor, scrubber);
-      const note = renderNote(scrubOptional(file.prependedFileText, scrubber));
       const occurrences: RedactionOccurrence[] = [];
+      const note = renderNote(file.prependedFileText, redactor, scrubber);
+      appendOccurrences(occurrences, note.occurrences);
+      const code = redactCode(file.content, redactor, scrubber);
       appendOccurrences(occurrences, code.occurrences);
       return {
         displayRelPath,
-        redactedMatchCount: code.matchCount,
+        redactedMatchCount: note.matchCount + code.matchCount,
         occurrences,
-        text: `<file ${fileAttributes(file, scrubber)}>\n${note}${wrapXmlCode(code.text)}\n</file>\n`,
+        text: `<file ${fileAttributes(file, scrubber)}>\n${note.text}${wrapXmlCode(code.text)}\n</file>\n`,
       };
     }
     default: {
@@ -278,25 +312,28 @@ function fileAttributes(
   return parts.join(' ');
 }
 
-function scrubOptional(
-  value: string | undefined,
+function renderNote(
+  note: string | undefined,
+  redactor: CompiledRedactor | undefined,
   scrubber: CompiledScrubber | undefined,
-): string | undefined {
-  if (value === undefined || scrubber === undefined) {
-    return value;
-  }
-  return scrubber.scrubText(value).text;
-}
-
-function renderNote(note: string | undefined): string {
+): {
+  text: string;
+  matchCount: number;
+  occurrences: readonly RedactionOccurrence[];
+} {
   if (note === undefined) {
-    return '';
+    return { text: '', matchCount: 0, occurrences: [] };
   }
   const normalized = normalizeLineEndings(note).replace(/\s+$/g, '');
   if (normalized.trim().length === 0) {
-    return '';
+    return { text: '', matchCount: 0, occurrences: [] };
   }
-  return `<note>\n${escapeXml(normalized)}\n</note>\n`;
+  const processed = redactCode(normalized, redactor, scrubber);
+  return {
+    text: `<note>\n${escapeXml(processed.text)}\n</note>\n`,
+    matchCount: processed.matchCount,
+    occurrences: processed.occurrences,
+  };
 }
 
 function redactCode(

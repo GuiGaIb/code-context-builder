@@ -153,12 +153,15 @@ describe('normalizeConfig', () => {
     );
   });
 
-  it('normalizes preset directories, snapshots directory, and skills settings safely', () => {
+  it('normalizes preset directories, snapshots directory, KB globs, and skills settings safely', () => {
     expect(normalizeConfig({}).presets).toEqual({
-      directories: ['.code-context/presets'],
+      directories: ['.ccb/presets'],
     });
     expect(normalizeConfig({}).snapshots).toEqual({
-      directory: '.code-context/snapshots',
+      directory: '.ccb/snapshots',
+    });
+    expect(normalizeConfig({}).knowledgeBases).toEqual({
+      globs: ['.ccb/kb/*', '**/.ccb/kb/*'],
     });
     expect(normalizeConfig({}).skills).toEqual({
       autoInstallUserSlashCommands: true,
@@ -176,21 +179,31 @@ describe('normalizeConfig', () => {
         ],
       },
       snapshots: { directory: 'docs/snapshots/' },
+      knowledgeBases: {
+        globs: [' docs/kb/* ', '../escape/*', '.git/**', '', 'docs/kb/*', 99],
+      },
       skills: { autoInstallUserSlashCommands: false },
     });
     expect(custom.presets).toEqual({ directories: ['apps/web/presets'] });
     expect(custom.snapshots).toEqual({ directory: 'docs/snapshots' });
+    expect(custom.knowledgeBases).toEqual({ globs: ['docs/kb/*'] });
     expect(custom.skills).toEqual({ autoInstallUserSlashCommands: false });
 
     expect(
       normalizeConfig({ presets: { directories: ['../bad', ''] } }).presets,
     ).toEqual({
-      directories: ['.code-context/presets'],
+      directories: ['.ccb/presets'],
     });
     expect(
       normalizeConfig({ snapshots: { directory: '../bad' } }).snapshots,
     ).toEqual({
-      directory: '.code-context/snapshots',
+      directory: '.ccb/snapshots',
+    });
+    expect(
+      normalizeConfig({ knowledgeBases: { globs: ['../bad/*', ''] } })
+        .knowledgeBases,
+    ).toEqual({
+      globs: ['.ccb/kb/*', '**/.ccb/kb/*'],
     });
   });
 

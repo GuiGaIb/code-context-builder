@@ -1,8 +1,17 @@
 import { request as httpRequest, type IncomingMessage } from 'node:http';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '@ccb/core/config';
 import { splitLines } from '@ccb/core/fileInspector';
 import type { BundleWorkspaceAccess } from '../src/headlessBundler';
+import {
+  createKnowledgeBaseStore,
+  createNodeKbWorkspaceFs,
+  type KnowledgeBaseStore,
+} from '../src/knowledgeBaseStore';
 import { computeRangeAnchor } from '@ccb/core/rangeDrift';
 import {
   splitSnapshotFolderRelPath,
@@ -70,6 +79,8 @@ const state: {
   mutationAllowed: boolean;
   confirmations: { workspace: string; action: string }[];
   lastCrystallizeInput: McpCrystallizeInput | undefined;
+  kbChanged: string[];
+  kbStores: Map<string, KnowledgeBaseStore>;
 } = {
   workspaces: [],
   active: undefined,
@@ -80,6 +91,8 @@ const state: {
   mutationAllowed: true,
   confirmations: [],
   lastCrystallizeInput: undefined,
+  kbChanged: [],
+  kbStores: new Map(),
 };
 
 const host: McpToolHost = {
@@ -94,6 +107,10 @@ const host: McpToolHost = {
   presetsChanged: (name) => {
     state.presetNames.push(name);
   },
+  knowledgeBasesChanged: (name) => {
+    state.kbChanged.push(name);
+  },
+  kbStoreFor: (name) => state.kbStores.get(name),
   async confirmDiskMutation(
     workspaceName: string,
     actionLabel: string,
@@ -235,10 +252,12 @@ beforeEach(() => {
   state.mutationAllowed = true;
   state.confirmations = [];
   state.lastCrystallizeInput = undefined;
+  state.kbChanged = [];
+  state.kbStores.clear();
 });
 
 describe('mcp catalog', () => {
-  it('lists the resource, two prompts, and eight tools through the loopback server', async () => {
+  it('lists the resource, three prompts, and ten tools through the loopback server', async () => {
     const tools = await rpc('tools/list');
     const prompts = await rpc('prompts/list');
     const resources = await rpc('resources/list');
@@ -250,9 +269,15 @@ describe('mcp catalog', () => {
       'get_active_context',
       'get_preset_context',
       'list_context_presets',
+      'list_knowledge_bases',
       'save_context_preset',
+      'upsert_knowledge_base',
     ]);
-    expect(names(prompts, 'prompts')).toEqual(['curate', 'preset']);
+    expect(names(prompts, 'prompts')).toEqual([
+      'curate',
+      'curate-kb',
+      'preset',
+    ]);
     expect(names(resources, 'resources')).toEqual([
       'Active Code Context Bundle',
     ]);
@@ -651,7 +676,7 @@ describe('presets', () => {
     });
     expect(shared.isError).toBe(false);
     expect(summary(shared).filePath).toBe(
-      '.code-context/presets/feature-local-mcp-server.ctx.yaml',
+      '.ccb/presets/feature-local-mcp-server.ctx.yaml',
     );
     expect(harness.files.writes).toBe(1);
 
@@ -809,7 +834,7 @@ describe('presets', () => {
       ],
     });
     harness.files.entries.set(
-      '.code-context/presets/checkout.ctx.yaml',
+      '.ccb/presets/checkout.ctx.yaml',
       [
         'version: 1',
         'name: Checkout',
@@ -824,7 +849,7 @@ describe('presets', () => {
       ].join('\n'),
     );
     harness.files.entries.set(
-      '.code-context/presets/tampered.ctx.yaml',
+      '.ccb/presets/tampered.ctx.yaml',
       [
         'version: 1',
         'name: Tampered',
@@ -1534,7 +1559,11 @@ describe('get_preset_context drift warnings', () => {
     const elapsedMs = Date.now() - startedAt;
 
     expect(names(tools, 'tools')).toContain('generate_context_bundle');
-    expect(names(prompts, 'prompts')).toEqual(['curate', 'preset']);
+    expect(names(prompts, 'prompts')).toEqual([
+      'curate',
+      'curate-kb',
+      'preset',
+    ]);
     expect(scanCompleted).toBe(false);
     expect(elapsedMs).toBeLessThan(200);
 
@@ -1812,12 +1841,12 @@ describe('split presets and crystallize_context_snapshot', () => {
     }
     const splitJson = splitSnap.json as { writtenFiles: { path: string }[] };
     expect(splitJson.writtenFiles.map((f) => f.path)).toEqual([
-      '.code-context/snapshots/2026-11-27-auth-split/part-0-index.md',
-      '.code-context/snapshots/2026-11-27-auth-split/part-1-schemas.md',
-      '.code-context/snapshots/2026-11-27-auth-split/part-2-handlers.md',
+      '.ccb/snapshots/2026-11-27-auth-split/part-0-index.md',
+      '.ccb/snapshots/2026-11-27-auth-split/part-1-schemas.md',
+      '.ccb/snapshots/2026-11-27-auth-split/part-2-handlers.md',
     ]);
     const indexDoc = state.snapshots.get(
-      '.code-context/snapshots/2026-11-27-auth-split/part-0-index.md',
+      '.ccb/snapshots/2026-11-27-auth-split/part-0-index.md',
     );
     expect(indexDoc).toContain('git_sha="a1b2c3d"');
     expect(indexDoc).toContain('## Aggregated File Tree');
@@ -2033,6 +2062,329 @@ describe('split presets and crystallize_context_snapshot', () => {
         (read) => read.path === '.env' || read.path === 'assets/logo.png',
       ),
     ).toEqual([]);
+  });
+});
+
+describe('knowledge bases MCP tools & prompt', () => {
+  const tempRoots: string[] = [];
+
+  async function makeDiskWorkspace(
+    files: Record<string, string>,
+  ): Promise<string> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ccb-mcp-kb-'));
+    tempRoots.push(dir);
+    for (const [relPath, content] of Object.entries(files)) {
+      const full = path.join(dir, ...relPath.split('/'));
+      await mkdir(path.dirname(full), { recursive: true });
+      await writeFile(full, content, 'utf8');
+    }
+    return dir;
+  }
+
+  afterAll(async () => {
+    await Promise.all(
+      tempRoots
+        .splice(0)
+        .map((dir) => rm(dir, { recursive: true, force: true })),
+    );
+  });
+
+  it('renders the curate-kb prompt with the 4-bullet rubric and staging default', async () => {
+    const result = (await rpc('prompts/get', {
+      name: 'curate-kb',
+      arguments: { focus: 'auth middleware', kbDir: '.ccb/kb/auth' },
+    })) as { messages: { content: { text: string } }[] };
+    const text = result.messages[0]?.content.text ?? '';
+    expect(text).toContain('auth middleware');
+    expect(text).toContain('.ccb/kb/auth');
+    expect(text).toContain('**Role:**');
+    expect(text).toContain('**Key Exports & Contracts:**');
+    expect(text).toContain('**Dependencies & Side Effects:**');
+    expect(text).toContain('**Invariants & Gotchas:**');
+    expect(text).toContain('curate_ui_selection');
+  });
+
+  it('upserts, lists, filters stale entries, and stages in UI via openInUi', async () => {
+    const files = {
+      'src/auth.ts': 'export function verify() { return true; }\n',
+      'src/db.ts': 'export const db = {};\n',
+    };
+    const root = await makeDiskWorkspace(files);
+    const harness = await openFolder('demo', files, {
+      config: {
+        mcp: {
+          ...DEFAULT_CONFIG.mcp,
+          allowPresetMutation: true,
+          presetMutationPolicy: 'always',
+        },
+      },
+    });
+    use(harness, 'demo');
+    state.kbStores.set(
+      'demo',
+      createKnowledgeBaseStore(createNodeKbWorkspaceFs(root), {
+        now: () => '2026-12-23T12:00:00.000Z',
+      }),
+    );
+
+    const upserted = await callTool('upsert_knowledge_base', {
+      slug: 'auth',
+      name: 'Auth & RBAC',
+      description: 'Auth lifecycle.',
+      entries: [
+        { path: 'src/auth.ts', description: '- **Role:** Session guard.' },
+        { path: 'src/db.ts', description: '- **Role:** DB client.' },
+      ],
+      openInUi: true,
+    });
+    expect(upserted.isError).toBe(false);
+    expect(upserted.json).toEqual({
+      kbDir: '.ccb/kb/auth',
+      anchorRoot: '',
+      name: 'Auth & RBAC',
+      writtenArtifacts: [
+        '.ccb/kb/auth/manifest.kb.yaml',
+        '.ccb/kb/auth/src/auth.ts.kb.md',
+        '.ccb/kb/auth/src/db.ts.kb.md',
+      ],
+      deletedArtifacts: [],
+      entryCount: 2,
+      staleCount: 0,
+      missingCount: 0,
+    });
+    expect(state.kbChanged).toEqual(['demo']);
+    expect(state.reveals).toEqual(['demo']);
+    expect(harness.session.snapshot.documentTitle).toBe('Auth & RBAC');
+    expect(harness.session.snapshot.files).toHaveLength(2);
+    expect(harness.session.snapshot.files[0]?.mode).toBe('description');
+
+    // Edit src/auth.ts on disk so it becomes stale
+    await writeFile(
+      path.join(root, 'src/auth.ts'),
+      'export function verify() { return false; }\n',
+      'utf8',
+    );
+
+    const metadataOnly = await callTool('list_knowledge_bases', {
+      statusFilter: 'stale',
+      includeDescriptions: false,
+    });
+    expect(metadataOnly.isError).toBe(false);
+    const metaPayload = metadataOnly.json as {
+      count: number;
+      knowledgeBases: {
+        kbDir: string;
+        staleCount: number;
+        entries: {
+          workspaceRelPath: string;
+          status: string;
+          description?: string;
+        }[];
+      }[];
+    };
+    expect(metaPayload.count).toBe(1);
+    expect(metaPayload.knowledgeBases[0]?.kbDir).toBe('.ccb/kb/auth');
+    expect(metaPayload.knowledgeBases[0]?.staleCount).toBe(1);
+    expect(metaPayload.knowledgeBases[0]?.entries).toHaveLength(1);
+    expect(metaPayload.knowledgeBases[0]?.entries[0]?.workspaceRelPath).toBe(
+      'src/auth.ts',
+    );
+    expect(metaPayload.knowledgeBases[0]?.entries[0]?.status).toBe('stale');
+    expect(
+      metaPayload.knowledgeBases[0]?.entries[0]?.description,
+    ).toBeUndefined();
+
+    const fullList = await callTool('list_knowledge_bases', {
+      kbDir: '.ccb/kb/auth',
+      statusFilter: 'fresh',
+      includeDescriptions: true,
+    });
+    expect(fullList.isError).toBe(false);
+    const fullPayload = fullList.json as {
+      count: number;
+      knowledgeBases: {
+        entries: { workspaceRelPath: string; description?: string }[];
+      }[];
+    };
+    expect(fullPayload.count).toBe(1);
+    expect(fullPayload.knowledgeBases[0]?.entries).toHaveLength(1);
+    expect(fullPayload.knowledgeBases[0]?.entries[0]?.workspaceRelPath).toBe(
+      'src/db.ts',
+    );
+    expect(fullPayload.knowledgeBases[0]?.entries[0]?.description).toContain(
+      'DB client',
+    );
+  });
+
+  it('enforces allowPresetMutation and presetMutationPolicy on upsert_knowledge_base', async () => {
+    const files = { 'src/app.ts': 'export const app = 1;\n' };
+    const root = await makeDiskWorkspace(files);
+    const harness = await openFolder('demo', files, {
+      config: {
+        mcp: {
+          ...DEFAULT_CONFIG.mcp,
+          allowPresetMutation: false,
+          presetMutationPolicy: 'always',
+        },
+      },
+    });
+    use(harness, 'demo');
+    state.kbStores.set(
+      'demo',
+      createKnowledgeBaseStore(createNodeKbWorkspaceFs(root)),
+    );
+
+    const disabled = await callTool('upsert_knowledge_base', {
+      name: 'Core',
+      entries: [{ path: 'src/app.ts', description: 'App entry.' }],
+    });
+    expect(disabled.isError).toBe(true);
+    expect(disabled.texts.join('\n')).toContain('allowPresetMutation');
+
+    harness.session.setConfig({
+      ...harness.session.config,
+      mcp: {
+        ...harness.session.config.mcp,
+        allowPresetMutation: true,
+        presetMutationPolicy: 'never',
+      },
+    });
+    const never = await callTool('upsert_knowledge_base', {
+      name: 'Core',
+      entries: [{ path: 'src/app.ts', description: 'App entry.' }],
+    });
+    expect(never.isError).toBe(true);
+    expect(never.texts.join('\n')).toContain('never');
+
+    harness.session.setConfig({
+      ...harness.session.config,
+      mcp: {
+        ...harness.session.config.mcp,
+        allowPresetMutation: true,
+        presetMutationPolicy: 'prompt',
+      },
+    });
+    state.mutationAllowed = false;
+    const denied = await callTool('upsert_knowledge_base', {
+      name: 'Core',
+      entries: [{ path: 'src/app.ts', description: 'App entry.' }],
+    });
+    expect(denied.isError).toBe(true);
+    expect(state.confirmations).toEqual([
+      { workspace: 'demo', action: 'upsert_knowledge_base' },
+    ]);
+
+    state.mutationAllowed = true;
+    const allowed = await callTool('upsert_knowledge_base', {
+      name: 'Core',
+      entries: [{ path: 'src/app.ts', description: 'App entry.' }],
+    });
+    expect(allowed.isError).toBe(false);
+    expect(state.confirmations).toHaveLength(2);
+  });
+
+  it('rejects KB tools in multi-folder and unified multi-root workspaces', async () => {
+    const first = await openFolder('alpha', {
+      'src/a.ts': 'export const a = 1;\n',
+    });
+    const second = await openFolder('beta', {
+      'src/b.ts': 'export const b = 2;\n',
+    });
+    state.workspaces = [
+      { name: 'alpha', session: first.session },
+      { name: 'beta', session: second.session },
+    ];
+
+    const listMulti = await callTool('list_knowledge_bases');
+    expect(listMulti.isError).toBe(true);
+    expect(listMulti.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
+
+    const upsertMulti = await callTool('upsert_knowledge_base', {
+      name: 'Core',
+      entries: [{ path: 'src/a.ts', description: 'A.' }],
+    });
+    expect(upsertMulti.isError).toBe(true);
+    expect(upsertMulti.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
+
+    const unifiedSession = new BuilderSession({
+      folderName: 'all',
+      access: first.access,
+      config: testConfig(),
+      presetStore: first.session.presetStore,
+      tree: first.session.tree,
+      isMultiRoot: true,
+    });
+    state.workspaces = [{ name: 'all', session: unifiedSession }];
+
+    const listUnified = await callTool('list_knowledge_bases');
+    expect(listUnified.isError).toBe(true);
+    expect(listUnified.texts.join('\n')).toContain(KB_MULTI_ROOT_MESSAGE);
+  });
+
+  it('B3: validates inputs and store availability before prompting, and skips workspace scans when allowUiMutation is false', async () => {
+    const harness = await openFolder('demo', {
+      'src/a.ts': 'export const a = 1;\n',
+      '.env': 'API_KEY=secret\n',
+    });
+    use(harness);
+    harness.session.setConfig({
+      ...harness.session.config,
+      mcp: {
+        ...harness.session.config.mcp,
+        allowPresetMutation: true,
+        presetMutationPolicy: 'prompt',
+        allowUiMutation: false,
+      },
+    });
+    state.confirmations = [];
+
+    // 1. Invalid upsert_knowledge_base input (no entries/name/etc.) does not prompt
+    const emptyKb = await callTool('upsert_knowledge_base', {});
+    expect(emptyKb.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 2. Sensitive target file (.env) fails validation before prompt and without reading .env
+    const envKb = await callTool('upsert_knowledge_base', {
+      name: 'Env',
+      entries: [{ path: '.env', description: 'Secrets' }],
+    });
+    expect(envKb.isError).toBe(true);
+    expect(envKb.texts.join('\n')).toMatch(/sensitive/i);
+    expect(state.confirmations).toHaveLength(0);
+    expect(harness.access.reads.some((r) => r.path === '.env')).toBe(false);
+
+    // 3. Missing KB store returns error before prompting
+    state.kbStores.clear();
+    const noStoreKb = await callTool('upsert_knowledge_base', {
+      name: 'Valid',
+      entries: [{ path: 'src/a.ts', description: 'Valid entry' }],
+    });
+    expect(noStoreKb.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 4. Invalid save_context_preset input (blank name) does not prompt
+    const badPreset = await callTool('save_context_preset', {
+      name: '   ',
+      entries: [{ path: 'src/a.ts', mode: 'full' }],
+    });
+    expect(badPreset.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 5. Invalid crystallize_context_snapshot input (missing presetName) does not prompt
+    const badSnap = await callTool('crystallize_context_snapshot', {
+      source: 'preset',
+    });
+    expect(badSnap.isError).toBe(true);
+    expect(state.confirmations).toHaveLength(0);
+
+    // 6. curate_ui_selection with allowUiMutation: false performs zero reads
+    harness.access.reads.length = 0;
+    const blockedCurate = await callTool('curate_ui_selection', {
+      action: 'replace',
+      entries: [{ path: 'src/a.ts', mode: 'full' }],
+    });
+    expect(blockedCurate.isError).toBe(true);
+    expect(harness.access.reads).toHaveLength(0);
   });
 });
 

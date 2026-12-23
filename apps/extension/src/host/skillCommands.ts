@@ -71,16 +71,16 @@ export async function installWorkspaceSkillsCommand(): Promise<void> {
         target: 'cursor',
         label: 'Cursor',
         description:
-          '.cursor/rules/ + .cursor/skills/code-context-builder/SKILL.md',
+          '.cursor/commands/, .cursor/rules/ + .cursor/skills/code-context-builder/SKILL.md',
         detail:
-          'Install Cursor slash commands, workspace guidance, and the portable SKILL.md bundle.',
+          'Install Cursor slash commands (/ccb-curate, /ccb-preset, /ccb-curate-kb, /ccb-skill), workspace guidance, and the portable SKILL.md bundle.',
       },
       {
         target: 'vscode',
         label: 'VS Code GitHub Copilot',
         description: '.github/prompts/',
         detail:
-          'Install Copilot prompt files (/ccb-curate, /ccb-preset) in .github/prompts/.',
+          'Install Copilot prompt files (/ccb-curate, /ccb-preset, /ccb-curate-kb, /ccb-skill) in .github/prompts/.',
       },
       {
         target: 'claude',

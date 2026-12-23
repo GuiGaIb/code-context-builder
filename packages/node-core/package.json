@@ -1,6 +1,6 @@
 {
   "name": "@ccb/node-core",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -18,8 +18,7 @@
     },
     "./mcp/ideApis": {
       "@ccb/source": "./src/mcp/ideApis.d.ts",
-      "types": "./src/mcp/ideApis.d.ts",
-      "default": "./src/mcp/ideApis.d.ts"
+      "types": "./dist/mcp/ideApis.d.ts"
     },
     "./mcp/*": {
       "@ccb/source": "./src/mcp/*.ts",

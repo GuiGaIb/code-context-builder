@@ -15,6 +15,11 @@ import {
 } from '../host/compositeWorkspaceFs';
 import { resolveSnapshotHostFolder } from '../host/unifiedPresetStore';
 import { subscribeCtxYamlChanges } from '../host/ctxYamlWatcher';
+import {
+  createFolderKnowledgeBaseStore,
+  emitKnowledgeBasesChanged,
+} from '../host/vscodeKbWorkspaceFs';
+import type { KnowledgeBaseStore } from '@ccb/node-core/knowledgeBaseStore';
 import { recordEgress as writeEgressRecord } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
 import type { EgressRecordInput } from '@ccb/node-core/egressLog';
@@ -39,7 +44,9 @@ import type {
   McpCrystallizeResult,
   McpToolHost,
   McpWorkspace,
+  McpWriteApprovalRequest,
 } from '@ccb/node-core/mcp/mcpTools';
+import { confirmMcpWriteApproval, inferActionType } from './mcpWriteApprovals';
 import { createContextMcpServer } from '@ccb/node-core/mcp/mcpTools';
 import {
   disposeMcpHttpServer,
@@ -58,7 +65,6 @@ import {
   setMcpListenPort,
 } from '@ccb/node-core/mcp/mcpSignals';
 
-const MCP_MUTATION_APPROVED_KEY = 'codeContextBuilder.mcpMutationApproved';
 const MCP_DISABLED =
   'Code Context Builder MCP is disabled (codeContextBuilder.mcp.enabled).';
 const NO_WORKSPACE =
@@ -360,28 +366,49 @@ class ExtensionMcpHost implements McpToolHost {
     emitPresetsChanged();
   }
 
+  knowledgeBasesChanged(name: string): void {
+    emitKnowledgeBasesChanged();
+    if (name === MULTI_ROOT_SCOPE_ID) {
+      ContextBuilderPanel.knowledgeBasesChanged();
+      return;
+    }
+    const folder = findFolder(name);
+    ContextBuilderPanel.knowledgeBasesChanged(folder);
+  }
+
+  kbStoreFor(workspaceName: string): KnowledgeBaseStore | undefined {
+    if ((vscode.workspace.workspaceFolders ?? []).length !== 1) {
+      return undefined;
+    }
+    if (workspaceName === MULTI_ROOT_SCOPE_ID) {
+      return undefined;
+    }
+    const folder = findFolder(workspaceName);
+    if (folder === undefined) {
+      return undefined;
+    }
+    return createFolderKnowledgeBaseStore(folder);
+  }
+
   async confirmDiskMutation(
     workspaceName: string,
-    _actionLabel: string,
+    actionLabel: string,
+    details?: McpWriteApprovalRequest,
   ): Promise<boolean> {
-    if (
-      this.context.workspaceState.get<boolean>(MCP_MUTATION_APPROVED_KEY) ===
-      true
-    ) {
-      return true;
-    }
-    const choice = await vscode.window.showWarningMessage(
-      `Allow MCP agent to write presets and snapshots in workspace '${workspaceName}'?`,
-      { modal: true },
-      'Allow for Workspace',
-      'Allow Once',
-      'Deny',
+    const request: McpWriteApprovalRequest = details ?? {
+      workspaceName,
+      actionType: inferActionType(actionLabel),
+      actionLabel,
+      targetPath: workspaceName,
+      itemCount: 1,
+      itemUnit: 'file',
+    };
+    return confirmMcpWriteApproval(
+      this.context.workspaceState,
+      (message, options, ...items) =>
+        vscode.window.showWarningMessage(message, options, ...items),
+      request,
     );
-    if (choice === 'Allow for Workspace') {
-      await this.context.workspaceState.update(MCP_MUTATION_APPROVED_KEY, true);
-      return true;
-    }
-    return choice === 'Allow Once';
   }
 
   recordEgress(event: EgressRecordInput): void {

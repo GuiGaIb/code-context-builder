@@ -1,5 +1,6 @@
 import { normalizeTrimmedText } from './fileInspector';
 import { normalizeScrubReplacements } from './nameScrubber';
+import { normalizePartMaxKB } from './guards';
 import { DEFAULT_PART_MAX_KB } from './partAutoPacker';
 import { expandSpecTokens } from './rangeParser';
 import type { BuiltInTaskTemplateId } from './taskTemplates';
@@ -168,10 +169,7 @@ function canonicalizeScrub(
 }
 
 function canonicalizeBudget(value: number | undefined): number {
-  if (value !== undefined && Number.isFinite(value) && value > 0) {
-    return value;
-  }
-  return DEFAULT_PART_MAX_KB;
+  return normalizePartMaxKB(value) ?? DEFAULT_PART_MAX_KB;
 }
 
 function normalizeText(value: string | undefined): string {

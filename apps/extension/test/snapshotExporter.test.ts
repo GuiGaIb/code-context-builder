@@ -283,10 +283,10 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     expect(first.writtenFiles[0]?.fileName).toBe('2026-11-27-auth-flow.md');
     expect(second.writtenFiles[0]?.fileName).toBe('2026-11-27-auth-flow-2.md');
     const firstBody = fsState.files.get(
-      '/ws/.code-context/snapshots/2026-11-27-auth-flow.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-flow.md',
     );
     const secondBody = fsState.files.get(
-      '/ws/.code-context/snapshots/2026-11-27-auth-flow-2.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-flow-2.md',
     );
     expect(new TextDecoder().decode(firstBody)).toContain('First');
     expect(new TextDecoder().decode(secondBody)).toContain('Second');
@@ -312,13 +312,13 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
 
     const paths = [...fsState.files.keys()].sort();
     expect(paths).toEqual([
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture-2/part-0-index.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture-2/part-1-schemas.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture-2/part-2-handlers.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture/part-0-index.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture/part-1-schemas.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture/part-2-handlers.md',
-      '/ws/.code-context/snapshots/2026-11-27-auth-architecture/part-3-models.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture-2/part-0-index.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture-2/part-1-schemas.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture-2/part-2-handlers.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture/part-0-index.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture/part-1-schemas.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture/part-2-handlers.md',
+      '/ws/.ccb/snapshots/2026-11-27-auth-architecture/part-3-models.md',
     ]);
   });
 
@@ -339,9 +339,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
       '2026-11-27-clientorg-flow.md',
     );
     const body = new TextDecoder().decode(
-      fsState.files.get(
-        '/ws/.code-context/snapshots/2026-11-27-clientorg-flow.md',
-      ),
+      fsState.files.get('/ws/.ccb/snapshots/2026-11-27-clientorg-flow.md'),
     );
     expect(body).toContain('preset="ClientOrg Flow"');
     expect(body).not.toContain('AcmeCorp');
@@ -359,7 +357,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     expect(result.metadata.preset).toBe('ClientOrg Architecture');
     expect(result.metadata.title).toBe('ClientOrg Architecture');
     const indexPath =
-      '/ws/.code-context/snapshots/2026-11-27-clientorg-architecture/part-0-index.md';
+      '/ws/.ccb/snapshots/2026-11-27-clientorg-architecture/part-0-index.md';
     const body = new TextDecoder().decode(fsState.files.get(indexPath));
     expect(body).toContain('# ClientOrg Architecture — Split Context Index');
     expect(body).toContain('preset="ClientOrg Architecture"');
@@ -404,7 +402,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     });
     const markdownIndex = new TextDecoder().decode(
       fsState.files.get(
-        '/ws/.code-context/snapshots/2026-11-27-auth-architecture/part-0-index.md',
+        '/ws/.ccb/snapshots/2026-11-27-auth-architecture/part-0-index.md',
       ),
     );
     expect(markdownIndex).toContain('## Task Instructions');
@@ -423,7 +421,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     });
     const xmlIndex = new TextDecoder().decode(
       fsState.files.get(
-        '/ws/.code-context/snapshots/2026-11-27-auth-architecture-xml/part-0-index.xml',
+        '/ws/.ccb/snapshots/2026-11-27-auth-architecture-xml/part-0-index.xml',
       ),
     );
     expect(xmlIndex).toContain('<task_instructions template="review">');
@@ -452,7 +450,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     });
     expect(markdown.metadata.gitRef).toBe('feat/Foo-sso');
     const markdownBody = new TextDecoder().decode(
-      fsState.files.get('/ws/.code-context/snapshots/2026-11-27-audit.md'),
+      fsState.files.get('/ws/.ccb/snapshots/2026-11-27-audit.md'),
     );
     expect(markdownBody).toContain('git_ref="feat/Foo-sso"');
     expect(markdownBody).not.toContain('AcmeCorp');
@@ -469,7 +467,7 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
     });
     expect(xml.metadata.gitRef).toBe('feat/Foo-sso');
     const xmlBody = new TextDecoder().decode(
-      fsState.files.get('/ws/.code-context/snapshots/2026-11-27-audit-xml.xml'),
+      fsState.files.get('/ws/.ccb/snapshots/2026-11-27-audit-xml.xml'),
     );
     expect(xmlBody).toContain('snapshot_ref="feat/Foo-sso"');
     expect(xmlBody).not.toContain('feat/Baz-sso');

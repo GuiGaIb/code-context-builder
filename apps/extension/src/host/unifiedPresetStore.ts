@@ -189,7 +189,7 @@ export class UnifiedPresetStore extends PresetStore {
     }
     const picked = await pickHostFolder(
       this.roots,
-      'Select which workspace folder should store this multi-root preset (.code-context/presets/)',
+      'Select which workspace folder should store this multi-root preset (.ccb/presets/)',
     );
     return picked === undefined
       ? undefined

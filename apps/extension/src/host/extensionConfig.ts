@@ -38,6 +38,9 @@ export function readExtensionConfig(): ExtensionConfig {
     snapshots: {
       directory: section.get('snapshots.directory'),
     },
+    knowledgeBases: {
+      globs: section.get('knowledgeBases.globs'),
+    },
     skills: {
       autoInstallUserSlashCommands: section.get(
         'skills.autoInstallUserSlashCommands',

@@ -1,8 +1,12 @@
 import * as esbuild from 'esbuild';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const extRoot = path.dirname(fileURLToPath(import.meta.url));
+const extPkg = JSON.parse(
+  readFileSync(path.join(extRoot, 'package.json'), 'utf8'),
+);
 const watch = process.argv.includes('--watch');
 
 /** @type {import('esbuild').BuildOptions} */
@@ -19,6 +23,9 @@ const extension = {
   entryPoints: ['src/extension.ts'],
   outfile: 'dist/extension.cjs',
   external: ['vscode'],
+  define: {
+    __CCB_VERSION__: JSON.stringify(String(extPkg.version)),
+  },
 };
 
 if (watch) {

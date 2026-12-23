@@ -41,6 +41,11 @@ import type {
   SessionTelemetry,
 } from '@ccb/core/protocol';
 import { AppHeader } from './components/AppHeader';
+import {
+  hasSavableKbDescriptions,
+  KnowledgeBaseModal,
+  type KnowledgeBaseModalMode,
+} from './components/KnowledgeBaseModal';
 import { FileConfigCard, cardId } from './components/FileConfigCard';
 import { FileTree } from './components/FileTree';
 import { MarkdownPreview } from './components/MarkdownPreview';
@@ -707,6 +712,9 @@ export function App() {
     [activeDrafts, limits, state.config.respectGitignore],
   );
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [kbModal, setKbModal] = useState<
+    { mode: KnowledgeBaseModalMode; kbDir?: string } | undefined
+  >(undefined);
   const showTotalSoftAck =
     totalLevel === 'soft' || effectiveBatchTotalLevel === 'soft';
 
@@ -1045,7 +1053,49 @@ export function App() {
           workspaceScopes={state.workspaceScopes}
           activeWorkspaceScopeId={state.activeWorkspaceScopeId}
           onSelectWorkspaceScope={api.setWorkspaceScope}
+          kbSupported={state.kbSupported}
+          knowledgeBases={state.knowledgeBases}
+          canSaveKbDescriptions={hasSavableKbDescriptions(drafts)}
+          onApplyKbSummaries={(kbDir) => {
+            api.requestKnowledgeBases();
+            setKbModal({
+              mode: 'apply',
+              ...(kbDir !== undefined ? { kbDir } : {}),
+            });
+          }}
+          onSaveKbDescriptions={() => {
+            api.requestKnowledgeBases();
+            setKbModal({ mode: 'save' });
+          }}
         />
+
+        {kbModal !== undefined ? (
+          <KnowledgeBaseModal
+            mode={kbModal.mode}
+            initialKbDir={kbModal.kbDir}
+            knowledgeBases={state.knowledgeBases}
+            drafts={drafts}
+            tree={state.tree}
+            customRoot={state.customRoot}
+            limits={limits}
+            documentTitle={state.documentTitle}
+            documentPreamble={state.documentPreamble}
+            defaultDocumentTitle={state.config.documentTitle}
+            onClose={() => setKbModal(undefined)}
+            onApply={(entries, addUnselected) => {
+              dispatch({
+                type: 'APPLY_KB_DESCRIPTIONS',
+                entries,
+                addUnselected,
+              });
+              setKbModal(undefined);
+            }}
+            onSave={(payload) => {
+              api.saveDescriptionsToKb(payload);
+              setKbModal(undefined);
+            }}
+          />
+        ) : null}
 
         {state.presetMode === 'split' ? (
           <SplitPartsBar

@@ -5,6 +5,7 @@ import {
   SETTINGS_CATALOG,
   SETTINGS_CATALOG_BY_KEY,
 } from '@ccb/core/settingsCatalog';
+import { MCP_HTTP_SERVER_VERSION } from '@ccb/node-core/mcp/ideRegistration';
 
 interface PackageJsonShape {
   version: string;
@@ -21,6 +22,7 @@ interface PackageJsonShape {
           type?: string;
           enum?: string[];
           scope?: string;
+          default?: unknown;
         }
       >;
     };
@@ -104,10 +106,44 @@ describe('SETTINGS_CATALOG parity with package.json', () => {
         (entry) => entry.when === 'view == codeContextBuilder.presetsView',
       ),
     ).toHaveLength(1);
-    expect(settings).toHaveLength(2);
+    expect(
+      settings.filter(
+        (entry) =>
+          entry.when === 'view == codeContextBuilder.knowledgeBasesView',
+      ),
+    ).toHaveLength(1);
+    expect(settings).toHaveLength(3);
   });
 
-  it('bumps extension version to 0.5.2', () => {
-    expect(pkg.version).toBe('0.5.2');
+  it('includes Knowledge Base discovery and .ccb/ preset defaults', () => {
+    expect(SETTINGS_CATALOG_BY_KEY.has('knowledgeBases.globs')).toBe(true);
+    expect(props['codeContextBuilder.knowledgeBases.globs']).toMatchObject({
+      type: 'array',
+      default: ['.ccb/kb/*', '**/.ccb/kb/*'],
+    });
+    expect(props['codeContextBuilder.presets.directories']).toMatchObject({
+      default: ['.ccb/presets'],
+    });
+    expect(props['codeContextBuilder.snapshots.directory']).toMatchObject({
+      default: '.ccb/snapshots',
+    });
+  });
+
+  it('keeps every workspace package.json and MCP server version in sync', () => {
+    const manifestUrls = [
+      new URL('../../../package.json', import.meta.url),
+      new URL('../../../packages/core/package.json', import.meta.url),
+      new URL('../../../packages/node-core/package.json', import.meta.url),
+      new URL('../../../apps/webview-ui/package.json', import.meta.url),
+      new URL('../package.json', import.meta.url),
+    ];
+    const versions = manifestUrls.map((url) => {
+      const parsed = JSON.parse(readFileSync(fileURLToPath(url), 'utf8')) as {
+        version: string;
+      };
+      return parsed.version;
+    });
+    expect(new Set(versions).size).toBe(1);
+    expect(MCP_HTTP_SERVER_VERSION).toBe(pkg.version);
   });
 });

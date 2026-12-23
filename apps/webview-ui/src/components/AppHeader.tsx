@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { normalizePartMaxKB } from '@ccb/core/guards';
+import { KB_MULTI_ROOT_MESSAGE } from '@ccb/core/knowledgeBase';
 import {
   BUILT_IN_TASK_TEMPLATES,
   getTaskTemplateDefinition,
@@ -8,6 +10,7 @@ import {
 import type { OutputFormat } from '@ccb/core/types';
 import type {
   ContextPreset,
+  KnowledgeBaseSummary,
   PresetMode,
   PresetScope,
   WorkspaceScopeOption,
@@ -77,19 +80,35 @@ interface AppHeaderProps {
   workspaceScopes?: readonly WorkspaceScopeOption[];
   activeWorkspaceScopeId?: string;
   onSelectWorkspaceScope?: (scopeId: string) => void;
+  kbSupported: boolean;
+  knowledgeBases: readonly KnowledgeBaseSummary[];
+  canSaveKbDescriptions: boolean;
+  onApplyKbSummaries: (kbDir?: string) => void;
+  onSaveKbDescriptions: () => void;
 }
 
 export function AppHeader(props: AppHeaderProps) {
   const [budgetInput, setBudgetInput] = useState(() =>
     String(props.targetPartMaxKB),
   );
+  const lastCommittedBudget = useRef(props.targetPartMaxKB);
   const [scrubRows, setScrubRows] = useState<ScrubRow[]>(() =>
     toScrubRows(props.scrubReplacements),
   );
   const [settingsPopoverOpen, setSettingsPopoverOpen] = useState(false);
   useEffect(() => {
+    lastCommittedBudget.current = props.targetPartMaxKB;
     setBudgetInput(String(props.targetPartMaxKB));
   }, [props.targetPartMaxKB]);
+
+  function commitBudgetInput(raw: string): void {
+    const result = commitPartMaxKBInput(raw, lastCommittedBudget.current);
+    setBudgetInput(result.display);
+    if (result.next !== undefined) {
+      lastCommittedBudget.current = result.next;
+      props.onTargetPartMaxKB(result.next);
+    }
+  }
   useEffect(() => {
     setScrubRows((current) => {
       const incoming = toScrubRows(props.scrubReplacements);
@@ -371,6 +390,14 @@ export function AppHeader(props: AppHeaderProps) {
           </DropdownMenuContent>
         </DropdownMenu>
 
+        <KnowledgeBaseMenu
+          kbSupported={props.kbSupported}
+          knowledgeBases={props.knowledgeBases}
+          canSaveKbDescriptions={props.canSaveKbDescriptions}
+          onApplyKbSummaries={props.onApplyKbSummaries}
+          onSaveKbDescriptions={props.onSaveKbDescriptions}
+        />
+
         <Popover
           open={settingsPopoverOpen}
           onOpenChange={setSettingsPopoverOpen}
@@ -430,22 +457,19 @@ export function AppHeader(props: AppHeaderProps) {
               <input
                 id="target-part-max-kb"
                 type="number"
-                min={10}
+                min={1}
                 step={10}
                 value={budgetInput}
                 onChange={(event) => {
-                  const next = event.target.value;
-                  setBudgetInput(next);
-                  const parsed = Number(next);
-                  if (Number.isFinite(parsed) && parsed >= 1) {
-                    props.onTargetPartMaxKB(parsed);
+                  setBudgetInput(event.target.value);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    commitBudgetInput(event.currentTarget.value);
                   }
                 }}
-                onBlur={() => {
-                  const parsed = Number(budgetInput);
-                  if (!Number.isFinite(parsed) || parsed < 1) {
-                    setBudgetInput(String(props.targetPartMaxKB));
-                  }
+                onBlur={(event) => {
+                  commitBudgetInput(event.currentTarget.value);
                 }}
               />
             </div>
@@ -552,6 +576,89 @@ export function AppHeader(props: AppHeaderProps) {
   );
 }
 
+function KnowledgeBaseMenu(props: {
+  kbSupported: boolean;
+  knowledgeBases: readonly KnowledgeBaseSummary[];
+  canSaveKbDescriptions: boolean;
+  onApplyKbSummaries: (kbDir?: string) => void;
+  onSaveKbDescriptions: () => void;
+}) {
+  if (!props.kbSupported) {
+    return (
+      <Tooltip content={KB_MULTI_ROOT_MESSAGE}>
+        <span>
+          <button
+            type="button"
+            className="header-trigger"
+            aria-label="Knowledge Bases"
+            disabled
+          >
+            <span className="codicon codicon-book" aria-hidden="true" />
+            <span>KB</span>
+            <span className="codicon codicon-chevron-down" aria-hidden="true" />
+          </button>
+        </span>
+      </Tooltip>
+    );
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="header-trigger"
+          aria-label="Knowledge Bases menu"
+        >
+          <span className="codicon codicon-book" aria-hidden="true" />
+          <span>KB</span>
+          {props.knowledgeBases.length > 0 ? (
+            <Badge tone="neutral">{props.knowledgeBases.length}</Badge>
+          ) : null}
+          <span className="codicon codicon-chevron-down" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem
+          disabled={props.knowledgeBases.length === 0}
+          onSelect={() => props.onApplyKbSummaries()}
+        >
+          <span>Apply KB Summaries...</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!props.canSaveKbDescriptions}
+          title={
+            props.canSaveKbDescriptions
+              ? undefined
+              : 'Switch one or more files to Custom Description mode first'
+          }
+          onSelect={props.onSaveKbDescriptions}
+        >
+          <span>Save Descriptions to KB...</span>
+        </DropdownMenuItem>
+        {props.knowledgeBases.length > 0 ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Knowledge Bases</DropdownMenuLabel>
+            {props.knowledgeBases.map((kb) => (
+              <DropdownMenuItem
+                key={kb.kbDir}
+                onSelect={() => props.onApplyKbSummaries(kb.kbDir)}
+              >
+                <span>{kb.name}</span>
+                <span className="preset-path-hint">{kb.kbDir}</span>
+                {kb.staleCount > 0 ? (
+                  <Badge tone="warning">{kb.staleCount} stale</Badge>
+                ) : null}
+              </DropdownMenuItem>
+            ))}
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function WorkspaceScopeMenu(props: {
   scopes: readonly WorkspaceScopeOption[];
   activeId: string;
@@ -639,4 +746,20 @@ function fromScrubRows(rows: readonly ScrubRow[]): Record<string, string> {
 function parentDirectory(filePath: string): string {
   const slash = filePath.lastIndexOf('/');
   return slash === -1 ? filePath : filePath.slice(0, slash);
+}
+
+/** Validate and commit a split-part budget input on blur or Enter. */
+export function commitPartMaxKBInput(
+  raw: string,
+  current: number,
+): { display: string; next?: number } {
+  const trimmed = raw.trim();
+  const normalized =
+    trimmed === '' ? undefined : normalizePartMaxKB(Number(trimmed));
+  if (normalized === undefined) {
+    return { display: String(current) };
+  }
+  return normalized === current
+    ? { display: String(normalized) }
+    : { display: String(normalized), next: normalized };
 }

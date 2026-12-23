@@ -1,4 +1,5 @@
 import { isRecord } from './guards';
+import { DEFAULT_KB_GLOBS } from './knowledgeBase';
 import { isGitInternalPath, toWorkspaceRelative } from './paths';
 import type { CompiledRedactor } from './secretRedactor';
 import { compileRedactor } from './secretRedactor';
@@ -6,6 +7,7 @@ import type { OutputFormat, SizeLimits } from './types';
 import type {
   ExtensionConfig,
   EgressLogSettings,
+  KnowledgeBaseSettings,
   McpSettings,
   PresetSettings,
   SkillsSettings,
@@ -14,8 +16,13 @@ import type {
 } from './protocol';
 
 export const DEFAULT_MCP_SHORT_NAME = 'ccb';
-export const DEFAULT_PRESETS_DIRECTORY = '.code-context/presets';
-export const DEFAULT_SNAPSHOTS_DIRECTORY = '.code-context/snapshots';
+export const DEFAULT_PRESETS_DIRECTORY = '.ccb/presets';
+export const LEGACY_PRESETS_DIRECTORY = '.code-context/presets';
+export const DEFAULT_SNAPSHOTS_DIRECTORY = '.ccb/snapshots';
+export const LEGACY_SNAPSHOTS_DIRECTORY = '.code-context/snapshots';
+export const DEFAULT_KB_DISCOVERY_GLOBS: readonly string[] = [
+  ...DEFAULT_KB_GLOBS,
+];
 const SHORT_NAME_PATTERN = /^[a-z0-9_-]{2,16}$/;
 
 /**
@@ -65,6 +72,9 @@ export const DEFAULT_CONFIG: ExtensionConfig = {
   },
   snapshots: {
     directory: DEFAULT_SNAPSHOTS_DIRECTORY,
+  },
+  knowledgeBases: {
+    globs: [...DEFAULT_KB_DISCOVERY_GLOBS],
   },
   skills: {
     autoInstallUserSlashCommands: true,
@@ -138,6 +148,7 @@ export function normalizeConfig(raw: unknown): ExtensionConfig {
     egressLog: normalizeEgress(source.egressLog),
     presets: normalizePresets(source.presets),
     snapshots: normalizeSnapshots(source.snapshots),
+    knowledgeBases: normalizeKnowledgeBases(source.knowledgeBases),
     skills: normalizeSkills(source.skills),
   };
 }
@@ -295,6 +306,34 @@ function normalizeSnapshots(value: unknown): SnapshotSettings {
     return { directory: DEFAULT_CONFIG.snapshots.directory };
   }
   return { directory: sanitized };
+}
+
+function normalizeKnowledgeBases(value: unknown): KnowledgeBaseSettings {
+  const source = isRecord(value) ? value : {};
+  if (!Array.isArray(source.globs)) {
+    return { globs: [...DEFAULT_CONFIG.knowledgeBases.globs] };
+  }
+  const globs: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of source.globs) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const sanitized = toWorkspaceRelative(entry.trim());
+    if (
+      sanitized === undefined ||
+      sanitized === '' ||
+      isGitInternalPath(sanitized) ||
+      seen.has(sanitized)
+    ) {
+      continue;
+    }
+    seen.add(sanitized);
+    globs.push(sanitized);
+  }
+  return {
+    globs: globs.length > 0 ? globs : [...DEFAULT_CONFIG.knowledgeBases.globs],
+  };
 }
 
 function normalizeSkills(value: unknown): SkillsSettings {

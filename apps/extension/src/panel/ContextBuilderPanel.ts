@@ -3,6 +3,14 @@ import * as vscode from 'vscode';
 import { loadWebviewHtml } from './webviewHtml';
 import { recordEgress } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
+import { subscribeKbChanges } from '../host/kbWatcher';
+import {
+  createFolderKnowledgeBaseStore,
+  emitKnowledgeBasesChanged,
+  onDidChangeKnowledgeBases,
+} from '../host/vscodeKbWorkspaceFs';
+import { KB_MULTI_ROOT_MESSAGE, kbSlug } from '@ccb/core/knowledgeBase';
+import { matchesKbDiscoveryGlobs } from '@ccb/node-core/knowledgeBaseStore';
 import {
   formatByteSize,
   formatTokenEstimate,
@@ -169,6 +177,8 @@ import type {
   RenderedSplitPartPayload,
   WorkspaceScopeOption,
   SavedPresetFile,
+  KnowledgeBaseSummary,
+  SaveDescriptionsToKbPayload,
   WebviewToHostMessage,
 } from '@ccb/core/protocol';
 
@@ -371,6 +381,22 @@ export class ContextBuilderPanel {
     }
   }
 
+  /** Reload Knowledge Bases and push `KNOWLEDGE_BASES_UPDATED` into the open panel. */
+  static knowledgeBasesChanged(folder?: vscode.WorkspaceFolder): void {
+    const current = this.current;
+    if (current === undefined) {
+      return;
+    }
+    if (
+      folder !== undefined &&
+      !current.isUnified() &&
+      !current.matchesScope(folder, false)
+    ) {
+      return;
+    }
+    void current.publishKnowledgeBases();
+  }
+
   static disposeCurrent(): void {
     this.current?.dispose();
   }
@@ -478,6 +504,7 @@ export class ContextBuilderPanel {
   private gitignore: GitignoreEngine = createGitignoreEngine({});
   private config: ExtensionConfig;
   private presets: ContextPreset[] = [];
+  private knowledgeBases: KnowledgeBaseSummary[] = [];
   private customRoot = '';
   private rawSelection: string[] = [];
   private webviewReady = false;
@@ -494,6 +521,7 @@ export class ContextBuilderPanel {
   private cacheStamp = 0;
   private readonly pathStamp = new Map<string, number>();
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private kbDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   /** Ranges waiting until the webview has applied `INIT_STATE`. */
   private editorRanges: { workspaceRelPath: string; rangeSpecs: string[] }[] =
     [];
@@ -582,10 +610,19 @@ export class ContextBuilderPanel {
           if (event.affectsConfiguration('codeContextBuilder.presets')) {
             await this.refreshPresets(this.webviewReady);
           }
+          if (event.affectsConfiguration('codeContextBuilder.knowledgeBases')) {
+            await this.publishKnowledgeBases();
+          }
         });
       }),
       onMcpActiveChanged((active) => {
         this.post({ type: 'MCP_STATUS', active });
+      }),
+      subscribeKbChanges((uri) => {
+        this.scheduleKbRefreshIfRelevant(uri);
+      }),
+      onDidChangeKnowledgeBases(() => {
+        void this.publishKnowledgeBases();
       }),
     );
     this.readyQueue = this.enqueue(async () => {
@@ -819,6 +856,7 @@ export class ContextBuilderPanel {
     this.customRoot = this.session.snapshot.customRoot;
     await this.rescan();
     await this.refreshPresets(false);
+    await this.loadKnowledgeBases();
     if (this.webviewReady) {
       this.postInit();
     }
@@ -871,6 +909,7 @@ export class ContextBuilderPanel {
     this.textCache.clear();
     await this.rescan();
     await this.refreshPresets(false);
+    await this.loadKnowledgeBases();
     if (this.webviewReady) {
       this.postInit();
     }
@@ -992,6 +1031,10 @@ export class ContextBuilderPanel {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
     }
+    if (this.kbDebounceTimer !== undefined) {
+      clearTimeout(this.kbDebounceTimer);
+      this.kbDebounceTimer = undefined;
+    }
     for (const subscription of this.subscriptions) {
       subscription.dispose();
     }
@@ -1076,6 +1119,7 @@ export class ContextBuilderPanel {
       case 'READY': {
         this.webviewReady = true;
         await this.refreshPresets(false);
+        await this.loadKnowledgeBases();
         const discovered = await this.discoverGit();
         if (!this.gitObserved || discovered) {
           this.gitAvailable = discovered;
@@ -1100,18 +1144,21 @@ export class ContextBuilderPanel {
         await this.loadMetadata(message.workspaceRelPaths, message.epochs);
         return;
       case 'GET_FILE_CONTENT_SLICE':
-        await this.sliceFile({
-          workspaceRelPath: message.workspaceRelPath,
-          ...(message.ranges !== undefined ? { ranges: message.ranges } : {}),
-          ...(message.anchors !== undefined
-            ? { anchors: message.anchors }
-            : {}),
-          ...(message.purpose !== undefined
-            ? { purpose: message.purpose }
-            : {}),
-          includeSensitive: message.includeSensitive === true,
-          token: '',
-        });
+        await this.sliceFile(
+          {
+            workspaceRelPath: message.workspaceRelPath,
+            ...(message.ranges !== undefined ? { ranges: message.ranges } : {}),
+            ...(message.anchors !== undefined
+              ? { anchors: message.anchors }
+              : {}),
+            ...(message.purpose !== undefined
+              ? { purpose: message.purpose }
+              : {}),
+            includeSensitive: message.includeSensitive === true,
+            token: message.token,
+          },
+          message.epoch,
+        );
         return;
       case 'GET_FILE_CONTENT_SLICES':
         await this.readSlices(message.items);
@@ -1140,14 +1187,6 @@ export class ContextBuilderPanel {
         return;
       case 'PICK_GIT_REF_SELECTION':
         this.runDetached(() => this.pickGitRef());
-        return;
-      case 'GET_FILE_DIFF_BASE':
-        await this.sendDiffBase({
-          workspaceRelPath: message.workspaceRelPath,
-          ...(message.ref !== undefined ? { ref: message.ref } : {}),
-          includeSensitive: message.includeSensitive === true,
-          token: '',
-        });
         return;
       case 'GET_FILE_DIFF_BASES':
         await this.readDiffBases(message.items);
@@ -1190,6 +1229,12 @@ export class ContextBuilderPanel {
       case 'SET_WORKSPACE_SCOPE':
         await this.switchScope(message.scopeId);
         return;
+      case 'REQUEST_KNOWLEDGE_BASES':
+        await this.publishKnowledgeBases();
+        return;
+      case 'SAVE_DESCRIPTIONS_TO_KB':
+        await this.saveDescriptionsToKb(message.payload);
+        return;
       default: {
         const unreachable: never = message;
         return unreachable;
@@ -1219,6 +1264,8 @@ export class ContextBuilderPanel {
       presets: this.presets,
       gitAvailable: this.gitAvailable,
       pathAliasScopes: this.aliasScopes,
+      kbSupported: this.kbSupported(),
+      knowledgeBases: this.knowledgeBases,
       ...this.scopeInitFields(),
     });
     if (restore) {
@@ -1710,22 +1757,29 @@ export class ContextBuilderPanel {
     this.post({ type: 'FILE_SLICE_RESULTS', items: results });
   }
 
-  private async sliceFile(item: FileContentSliceRequestItem): Promise<void> {
+  private async sliceFile(
+    item: FileContentSliceRequestItem,
+    requestedEpoch?: number,
+  ): Promise<void> {
     const result = await this.withReadSlot(() => this.readFileSlice(item));
     if (this.disposed) {
       return;
     }
     if (result.error !== undefined) {
+      const epoch = requestedEpoch ?? parseTokenEpoch(item.token);
       this.post({
         type: 'HOST_ERROR',
         message: result.error,
         workspaceRelPath: result.workspaceRelPath,
+        ...(item.token !== '' ? { token: item.token } : {}),
+        ...(epoch !== undefined ? { epoch } : {}),
       });
       return;
     }
     this.post({
       type: 'FILE_SLICE_RESULT',
       workspaceRelPath: result.workspaceRelPath,
+      token: item.token,
       ...(result.content !== undefined ? { content: result.content } : {}),
       ...(result.slices !== undefined ? { slices: result.slices } : {}),
       ...(result.totalLines !== undefined
@@ -1985,31 +2039,6 @@ export class ContextBuilderPanel {
       return;
     }
     this.post({ type: 'FILE_DIFF_BASE_RESULTS', items: results });
-  }
-
-  private async sendDiffBase(item: FileDiffBaseRequestItem): Promise<void> {
-    const result = await this.withReadSlot(() => this.readDiffBase(item));
-    if (this.disposed) {
-      return;
-    }
-    if (result.error !== undefined) {
-      this.post({
-        type: 'FILE_DIFF_BASE_RESULT',
-        workspaceRelPath: result.workspaceRelPath,
-        ref: result.ref,
-        error: result.error,
-      });
-      return;
-    }
-    if (result.baseText === undefined) {
-      return;
-    }
-    this.post({
-      type: 'FILE_DIFF_BASE_RESULT',
-      workspaceRelPath: result.workspaceRelPath,
-      ref: result.ref,
-      baseText: result.baseText,
-    });
   }
 
   private async readDiffBase(
@@ -2542,7 +2571,7 @@ export class ContextBuilderPanel {
           scope: 'local',
         },
         {
-          label: 'Shared (.code-context/presets/*.ctx.yaml)',
+          label: 'Shared (.ccb/presets/*.ctx.yaml)',
           description: 'Committed with the repository.',
           scope: 'shared',
         },
@@ -2698,6 +2727,207 @@ export class ContextBuilderPanel {
     }
     if (notify && this.webviewReady) {
       this.post({ type: 'PRESETS_UPDATED', presets: this.presets });
+    }
+  }
+
+  private kbSupported(): boolean {
+    return (
+      !this.isUnified() &&
+      (vscode.workspace.workspaceFolders?.length ?? 0) === 1
+    );
+  }
+
+  private async loadKnowledgeBases(): Promise<void> {
+    if (!this.kbSupported()) {
+      this.knowledgeBases = [];
+      return;
+    }
+    const store = createFolderKnowledgeBaseStore(this.folder);
+    this.knowledgeBases = await store.discover(
+      this.config.knowledgeBases.globs,
+    );
+  }
+
+  private scheduleKbRefreshIfRelevant(uri: vscode.Uri | undefined): void {
+    if (this.disposed) {
+      return;
+    }
+    if (uri !== undefined) {
+      if (!this.kbSupported()) {
+        return;
+      }
+      const relative = workspacePathFromUri(this.folder, uri);
+      if (
+        relative !== undefined &&
+        relative !== '' &&
+        !relative.endsWith('.kb.md') &&
+        !relative.endsWith('manifest.kb.yaml') &&
+        !this.isTrackedKbPathOrAncestor(relative)
+      ) {
+        return;
+      }
+    }
+    if (this.kbDebounceTimer !== undefined) {
+      clearTimeout(this.kbDebounceTimer);
+    }
+    this.kbDebounceTimer = setTimeout(() => {
+      this.kbDebounceTimer = undefined;
+      void this.publishKnowledgeBases();
+    }, 180);
+  }
+
+  private isTrackedKbPathOrAncestor(relative: string): boolean {
+    const prefix = `${relative}/`;
+    for (const kb of this.knowledgeBases) {
+      if (
+        kb.kbDir === relative ||
+        kb.kbDir.startsWith(prefix) ||
+        relative.startsWith(`${kb.kbDir}/`)
+      ) {
+        return true;
+      }
+      for (const entry of kb.entries) {
+        if (
+          entry.workspaceRelPath === relative ||
+          entry.workspaceRelPath.startsWith(prefix)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private async publishKnowledgeBases(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+    await this.loadKnowledgeBases();
+    if (this.disposed || !this.webviewReady) {
+      return;
+    }
+    this.post({
+      type: 'KNOWLEDGE_BASES_UPDATED',
+      kbSupported: this.kbSupported(),
+      knowledgeBases: this.knowledgeBases,
+    });
+  }
+
+  private async saveDescriptionsToKb(
+    payload: SaveDescriptionsToKbPayload,
+  ): Promise<void> {
+    if (!this.kbSupported()) {
+      this.post({
+        type: 'HOST_ERROR',
+        message: KB_MULTI_ROOT_MESSAGE,
+      });
+      return;
+    }
+    if (payload.entries.length === 0) {
+      this.post({
+        type: 'TOAST_INFO',
+        message: 'Select at least one file with a custom description.',
+      });
+      return;
+    }
+
+    const sessionSensitive = new Set(
+      this.session.snapshot.files
+        .filter((file) => file.sensitive === true)
+        .map((file) => file.workspaceRelPath),
+    );
+    for (const entry of payload.entries) {
+      const rel = toWorkspaceRelative(entry.workspaceRelPath);
+      if (
+        rel !== undefined &&
+        (sessionSensitive.has(rel) ||
+          matchSensitiveFile(rel, this.config.sensitiveFiles) !== undefined)
+      ) {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Refusing to save sensitive file "${rel}" to Knowledge Base: sensitive files are never read or hashed.`,
+        });
+        return;
+      }
+    }
+
+    const store = createFolderKnowledgeBaseStore(this.folder);
+    let kbDir: string;
+    let name: string | undefined;
+    let description: string | undefined;
+
+    if (payload.createNew === true) {
+      name = payload.name.trim();
+      if (name === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: 'Enter a Knowledge Base name.',
+        });
+        return;
+      }
+      const slug = kbSlug(payload.slug ?? name);
+      kbDir =
+        payload.kbDir !== undefined && payload.kbDir.trim() !== ''
+          ? (toWorkspaceRelative(payload.kbDir) ?? '')
+          : `.ccb/kb/${slug}`;
+      if (kbDir === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Invalid Knowledge Base directory "${payload.kbDir ?? ''}".`,
+        });
+        return;
+      }
+      const existing = await store.get(kbDir);
+      if (existing !== undefined) {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Knowledge Base already exists at ${kbDir}. Choose Update Existing KB or a different directory.`,
+        });
+        return;
+      }
+      description = payload.description;
+    } else {
+      const normalized = toWorkspaceRelative(payload.kbDir);
+      if (normalized === undefined || normalized === '') {
+        this.post({
+          type: 'HOST_ERROR',
+          message: `Invalid Knowledge Base directory "${payload.kbDir}".`,
+        });
+        return;
+      }
+      kbDir = normalized;
+    }
+
+    try {
+      const result = await store.upsert({
+        kbDir,
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        entries: payload.entries,
+        sensitiveFiles: this.config.sensitiveFiles,
+      });
+      await this.publishKnowledgeBases();
+      emitKnowledgeBasesChanged();
+      const writtenCount = payload.entries.length;
+      const matchesGlobs = matchesKbDiscoveryGlobs(
+        result.kbDir,
+        this.config.knowledgeBases.globs,
+      );
+      const discoveryHint = matchesGlobs
+        ? ''
+        : ` Note: "${result.kbDir}" is outside codeContextBuilder.knowledgeBases.globs; add it to your KB globs to discover it automatically.`;
+      this.post({
+        type: 'TOAST_INFO',
+        message: `Saved ${writtenCount} description(s) to Knowledge Base "${result.knowledgeBase.name}" (${result.kbDir}).${discoveryHint}`,
+      });
+    } catch (error) {
+      this.post({
+        type: 'HOST_ERROR',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Could not save descriptions to the Knowledge Base.',
+      });
     }
   }
 
@@ -3098,12 +3328,23 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
       };
     }
     case 'GET_FILE_CONTENT_SLICE': {
-      if (typeof value.workspaceRelPath !== 'string') {
+      if (
+        typeof value.workspaceRelPath !== 'string' ||
+        typeof value.token !== 'string' ||
+        value.token === ''
+      ) {
         return undefined;
       }
       const purpose = parseContentPurpose(value.purpose);
       if (value.purpose !== undefined && purpose === undefined) {
         return undefined;
+      }
+      let epoch: number | undefined;
+      if (value.epoch !== undefined) {
+        if (typeof value.epoch !== 'number' || !Number.isFinite(value.epoch)) {
+          return undefined;
+        }
+        epoch = value.epoch;
       }
       const includeSensitive = value.includeSensitive === true;
       if (value.ranges === undefined) {
@@ -3112,6 +3353,8 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
           workspaceRelPath: value.workspaceRelPath,
           purpose,
           includeSensitive,
+          token: value.token,
+          ...(epoch !== undefined ? { epoch } : {}),
         };
       }
       const ranges = parseRanges(value.ranges);
@@ -3125,6 +3368,8 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
           ranges,
           purpose,
           includeSensitive,
+          token: value.token,
+          ...(epoch !== undefined ? { epoch } : {}),
         };
       }
       const anchors = parseSliceAnchors(value.anchors);
@@ -3138,6 +3383,8 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
         anchors,
         purpose,
         includeSensitive,
+        token: value.token,
+        ...(epoch !== undefined ? { epoch } : {}),
       };
     }
     case 'GET_FILE_CONTENT_SLICES': {
@@ -3163,27 +3410,6 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
       return { type: 'SELECT_GIT_CHANGES' };
     case 'PICK_GIT_REF_SELECTION':
       return { type: 'PICK_GIT_REF_SELECTION' };
-    case 'GET_FILE_DIFF_BASE': {
-      if (typeof value.workspaceRelPath !== 'string') {
-        return undefined;
-      }
-      const includeSensitive = value.includeSensitive === true;
-      if (value.ref === undefined) {
-        return {
-          type: 'GET_FILE_DIFF_BASE',
-          workspaceRelPath: value.workspaceRelPath,
-          includeSensitive,
-        };
-      }
-      return typeof value.ref === 'string'
-        ? {
-            type: 'GET_FILE_DIFF_BASE',
-            workspaceRelPath: value.workspaceRelPath,
-            ref: value.ref,
-            includeSensitive,
-          }
-        : undefined;
-    }
     case 'GET_FILE_DIFF_BASES': {
       const items = parseDiffBaseItems(value.items);
       return items === undefined
@@ -3256,9 +3482,58 @@ function parseWebviewMessage(value: unknown): WebviewToHostMessage | undefined {
       return typeof value.scopeId === 'string' && value.scopeId.trim() !== ''
         ? { type: 'SET_WORKSPACE_SCOPE', scopeId: value.scopeId }
         : undefined;
+    case 'REQUEST_KNOWLEDGE_BASES':
+      return { type: 'REQUEST_KNOWLEDGE_BASES' };
+    case 'SAVE_DESCRIPTIONS_TO_KB': {
+      const payload = parseSaveDescriptionsToKbPayload(value.payload);
+      return payload === undefined
+        ? undefined
+        : { type: 'SAVE_DESCRIPTIONS_TO_KB', payload };
+    }
     default:
       return undefined;
   }
+}
+
+function parseSaveDescriptionsToKbPayload(
+  value: unknown,
+): SaveDescriptionsToKbPayload | undefined {
+  if (!isRecord(value) || !Array.isArray(value.entries)) {
+    return undefined;
+  }
+  const entries: SaveDescriptionsToKbPayload['entries'] = [];
+  for (const raw of value.entries) {
+    if (
+      !isRecord(raw) ||
+      typeof raw.workspaceRelPath !== 'string' ||
+      typeof raw.description !== 'string'
+    ) {
+      return undefined;
+    }
+    entries.push({
+      workspaceRelPath: raw.workspaceRelPath,
+      description: raw.description,
+    });
+  }
+  if (value.createNew === true) {
+    if (typeof value.name !== 'string') {
+      return undefined;
+    }
+    return {
+      createNew: true,
+      name: value.name,
+      entries,
+      ...(typeof value.slug === 'string' ? { slug: value.slug } : {}),
+      ...(typeof value.kbDir === 'string' ? { kbDir: value.kbDir } : {}),
+      ...(typeof value.description === 'string'
+        ? { description: value.description }
+        : {}),
+    };
+  }
+  if (typeof value.kbDir !== 'string') {
+    return undefined;
+  }
+  return { createNew: false, kbDir: value.kbDir, entries };
 }
 
 function parseCrystallizeMessage(
@@ -3861,12 +4136,20 @@ function uniqueStrings(values: readonly string[]): string[] {
   return result;
 }
 
+function parseTokenEpoch(token: string): number | undefined {
+  const match = /^(\d+)(?:$|:)/.exec(token);
+  if (match === null) {
+    return undefined;
+  }
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) ? value : undefined;
+}
+
 function isContentReadMessage(message: WebviewToHostMessage): boolean {
   return (
     message.type === 'LOAD_FILE_METADATA' ||
     message.type === 'GET_FILE_CONTENT_SLICE' ||
     message.type === 'GET_FILE_CONTENT_SLICES' ||
-    message.type === 'GET_FILE_DIFF_BASE' ||
     message.type === 'GET_FILE_DIFF_BASES' ||
     message.type === 'GET_FILE_OUTLINES'
   );

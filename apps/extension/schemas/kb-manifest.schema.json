@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/GuillermoGarcia/vs-code-context/main/schemas/kb-manifest.schema.json",
+  "title": "Code Context Builder Knowledge Base Manifest (manifest.kb.yaml)",
+  "description": "Configuration schema for Code Context Builder version 1 Knowledge Base manifests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "Schema version of the Knowledge Base manifest format. Must be 1."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable Knowledge Base name shown in the Sidebar, Builder, and MCP tools."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional architectural overview of the files summarized in this Knowledge Base."
+    },
+    "targetRoot": {
+      "type": "string",
+      "description": "Optional workspace-relative anchor root. Used when the Knowledge Base directory is not inside a standard <anchor>/.ccb/kb/<slug> path. Empty string means the workspace root."
+    }
+  }
+}

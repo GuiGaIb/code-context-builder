@@ -1,6 +1,10 @@
 import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { redactorFor } from '@ccb/core/config';
+import {
+  DEFAULT_PRESETS_DIRECTORY,
+  LEGACY_PRESETS_DIRECTORY,
+  redactorFor,
+} from '@ccb/core/config';
 import {
   BINARY_SAMPLE_BYTES,
   isBinary,
@@ -9,6 +13,9 @@ import {
 } from '@ccb/core/fileInspector';
 import { formatTokenEstimate } from '@ccb/core/format';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
+import { normalizePartMaxKB } from '@ccb/core/guards';
+import { KB_MULTI_ROOT_MESSAGE, kbSlug } from '@ccb/core/knowledgeBase';
+import { presetSlug } from '@ccb/core/yamlPreset';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
   mergeRelatedCandidates,
@@ -42,6 +49,7 @@ import { MCP_HTTP_SERVER_VERSION } from './ideRegistration';
 import type {
   ContextPreset,
   CuratedEntry,
+  KbEntryStatus,
   PresetMode,
   PresetPart,
   PresetScope,
@@ -58,6 +66,7 @@ import {
   type BundleResult,
   type NormalizedEntry,
 } from '../headlessBundler';
+import type { KnowledgeBaseStore } from '../knowledgeBaseStore';
 import type { EgressRecordInput } from '../egressLog';
 
 const ACTIVE_RESOURCE_URI = 'context://active';
@@ -66,7 +75,10 @@ const PRESET_MUTATION_DISABLED =
 const PRESET_MUTATION_NEVER =
   'Preset creation and modification via MCP is disabled by codeContextBuilder.mcp.presetMutationPolicy (never).';
 const PRESET_MUTATION_DENIED =
-  'The MCP agent was not allowed to write presets and snapshots in this workspace.';
+  'The MCP agent was not allowed to write presets, snapshots, and Knowledge Bases in this workspace.';
+const KB_MULTI_ROOT_ERROR = KB_MULTI_ROOT_MESSAGE;
+const KB_STORE_UNAVAILABLE =
+  'Knowledge Base storage is not available in this host.';
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -120,6 +132,17 @@ export interface McpCrystallizeResult {
   metadata: SnapshotMetadata;
 }
 
+export type McpWriteActionType = 'preset' | 'snapshot' | 'knowledgeBase';
+
+export interface McpWriteApprovalRequest {
+  workspaceName: string;
+  actionType: McpWriteActionType;
+  actionLabel: string;
+  targetPath: string;
+  itemCount: number;
+  itemUnit: 'file' | 'entry';
+}
+
 /**
  * UI and host side effects for MCP tools.
  * Implementations must not open sockets or spawn a process.
@@ -137,12 +160,13 @@ export interface McpToolHost {
     input: McpCrystallizeInput,
   ): Promise<McpCrystallizeResult>;
   /**
-   * Confirm a preset or snapshot write when `presetMutationPolicy` is `prompt`.
-   * `Allow for Workspace` is stored by the host. `Allow Once` returns true for this call only.
+   * Confirm a preset, snapshot, or Knowledge Base write when `presetMutationPolicy` is `prompt`.
+   * `Allow for Workspace` is stored per action type by the host. `Allow Once` returns true for this call only.
    */
   confirmDiskMutation(
     workspaceName: string,
     actionLabel: string,
+    details?: McpWriteApprovalRequest,
   ): Promise<boolean>;
   /** Record a bundle that left the builder or was read by an MCP client. No-ops when logging is off. */
   recordEgress(event: EgressRecordInput): void;
@@ -152,6 +176,10 @@ export interface McpToolHost {
     workspaceRelPath: string,
     customRoot?: string,
   ): Promise<RelatedFileCandidate[]>;
+  /** Notify the host that a workspace's Knowledge Bases were created, updated, or deleted. */
+  knowledgeBasesChanged?(workspaceName: string): void;
+  /** Return the disk-backed Knowledge Base store for `workspaceName`, if supported by the host. */
+  kbStoreFor?(workspaceName: string): KnowledgeBaseStore | undefined;
 }
 
 const rangeInput = z.object({
@@ -166,6 +194,13 @@ const presetEntryInput = z.object({
   prependedFileText: z.string().optional(),
   ranges: z.array(rangeInput).optional(),
   description: z.string().optional(),
+});
+
+const kbEntryInput = z.object({
+  path: z.string().describe('Workspace-relative POSIX file path.'),
+  description: z
+    .string()
+    .describe('Markdown architectural summary for the target file.'),
 });
 
 const taskTemplateField = z.enum([
@@ -199,7 +234,7 @@ type WorkspaceHit =
   | { ok: false; message: string };
 
 /**
- * Register the Code Context Builder resource, prompt, and six tools.
+ * Register the Code Context Builder resource, three prompts, and ten tools.
  * A new server is created per HTTP request; session state lives on {@link McpToolHost}.
  */
 export function createContextMcpServer(host: McpToolHost): McpServer {
@@ -278,6 +313,43 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
         {
           role: 'user' as const,
           content: { type: 'text' as const, text: featurePresetPrompt(args) },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'curate-kb',
+    {
+      title: 'Curate Knowledge Base',
+      description:
+        'Trace a domain or refresh stale Knowledge Base entries and draft compact 4-bullet file summaries (mode: description)',
+      argsSchema: z.object({
+        focus: z
+          .string()
+          .optional()
+          .describe(
+            'Domain, subsystem, or lens to summarize into a Knowledge Base.',
+          ),
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Optional workspace-relative KB directory (e.g. .ccb/kb/auth) to inspect or refresh.',
+          ),
+        persist: z
+          .boolean()
+          .optional()
+          .describe(
+            'When true, persist directly via upsert_knowledge_base. Defaults to staging in the UI for review.',
+          ),
+      }),
+    },
+    (args) => ({
+      messages: [
+        {
+          role: 'user' as const,
+          content: { type: 'text' as const, text: curateKbPrompt(args) },
         },
       ],
     }),
@@ -432,7 +504,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
         taskCustomText: z.string().optional(),
         scrubReplacements: scrubReplacementsField.optional(),
         customRoot: z.string().optional(),
-        targetPartMaxKB: z.number().positive().optional(),
+        targetPartMaxKB: z.number().int().min(1).optional(),
         targetDirectory: z
           .string()
           .optional()
@@ -453,7 +525,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
     {
       title: 'Crystallize Context Snapshot',
       description:
-        'Write an immutable, Git-SHA-stamped snapshot (.md or .xml) of the active context or a saved preset into .code-context/snapshots/.',
+        'Write an immutable, Git-SHA-stamped snapshot (.md or .xml) of the active context or a saved preset into .ccb/snapshots/.',
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -518,7 +590,7 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
           .describe(
             'Required when mode is split. Each file belongs to only one part.',
           ),
-        targetPartMaxKB: z.number().positive().optional(),
+        targetPartMaxKB: z.number().int().min(1).optional(),
         customRoot: z.string().optional(),
         documentTitle: z.string().optional(),
         documentPreamble: z.string().optional(),
@@ -530,6 +602,89 @@ export function createContextMcpServer(host: McpToolHost): McpServer {
       }),
     },
     (args) => curateUiSelection(host, args),
+  );
+
+  server.registerTool(
+    'list_knowledge_bases',
+    {
+      title: 'List Knowledge Bases',
+      description: `Discover .ccb/kb/* Knowledge Bases (manifest.kb.yaml + *.kb.md) with deterministic SHA-256 staleness status (fresh, stale, missing_target). ${KB_MULTI_ROOT_MESSAGE}`,
+      annotations: READ_ONLY_ANNOTATIONS,
+      inputSchema: z.object({
+        ...workspaceField,
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Optional workspace-relative KB directory (for example ".ccb/kb/auth").',
+          ),
+        statusFilter: z
+          .enum(['all', 'stale', 'fresh', 'missing_target'])
+          .optional()
+          .describe(
+            'Filter returned entries by staleness status. Defaults to "all".',
+          ),
+        includeDescriptions: z
+          .boolean()
+          .optional()
+          .describe(
+            'Include Markdown summary bodies on each entry. Defaults to true; set false for fast metadata/staleness checks.',
+          ),
+      }),
+    },
+    (args) => listKnowledgeBasesTool(host, args),
+  );
+
+  server.registerTool(
+    'upsert_knowledge_base',
+    {
+      title: 'Upsert Knowledge Base',
+      description: `Create or update a Knowledge Base manifest.kb.yaml and *.kb.md entries with freshly computed sourceSha256 and sourceBytes. Protected by mcp.allowPresetMutation and mcp.presetMutationPolicy. ${KB_MULTI_ROOT_MESSAGE}`,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: z.object({
+        ...workspaceField,
+        kbDir: z
+          .string()
+          .optional()
+          .describe(
+            'Target workspace-relative KB directory (defaults to ".ccb/kb/<slug>").',
+          ),
+        slug: z
+          .string()
+          .optional()
+          .describe('Slug used when kbDir is omitted.'),
+        name: z
+          .string()
+          .optional()
+          .describe('Human-readable Knowledge Base name in manifest.kb.yaml.'),
+        description: z
+          .string()
+          .optional()
+          .describe('Optional Knowledge Base description in manifest.kb.yaml.'),
+        entries: z
+          .array(kbEntryInput)
+          .optional()
+          .describe('Entries to create or update with fresh SHA-256 hashes.'),
+        deletePaths: z
+          .array(z.string())
+          .optional()
+          .describe(
+            'Optional workspace-relative target paths to remove from the KB.',
+          ),
+        openInUi: z
+          .boolean()
+          .optional()
+          .describe(
+            'When true and mcp.allowUiMutation is enabled, stage the updated descriptions in the Builder panel.',
+          ),
+      }),
+    },
+    (args) => upsertKnowledgeBaseTool(host, args),
   );
 
   return server;
@@ -577,6 +732,37 @@ function featurePresetPrompt(args: {
     '3. Add helpful per-file prependedFileText or per-range prependedText annotations so a reviewer or future LLM immediately understands why each slice is included.',
     '4. When the curated context would exceed ~190 KB, organize it with mode: "split", targetPartMaxKB: 190, and logical parts (keeping each file in a single part).',
     `5. Call save_context_preset with openInUi: true so the preset is persisted (*.ctx.yaml when shared) and displayed in Code Context Builder for immediate review. Use scope "${scope}".`,
+  ].join('\n');
+}
+
+function curateKbPrompt(args: {
+  focus?: string;
+  kbDir?: string;
+  persist?: boolean;
+}): string {
+  const focus =
+    args.focus !== undefined && args.focus.trim() !== ''
+      ? args.focus.trim()
+      : 'the requested subsystem or stale Knowledge Base entries';
+  const kbDir = args.kbDir?.trim();
+  const persist = args.persist === true;
+  return [
+    `Curate high-density Knowledge Base summaries for: ${focus}.`,
+    ...(kbDir !== undefined && kbDir !== ''
+      ? [`Target Knowledge Base directory: ${kbDir}.`]
+      : []),
+    '',
+    '1. Call list_knowledge_bases first when inspecting or refreshing an existing Knowledge Base (pay attention to staleCount > 0).',
+    '2. Trace schemas, entry points, callers, and tests across the domain (use find_related_files when helpful).',
+    '3. Draft every file entry in mode: "description" using the strict 4-bullet rubric:',
+    '   - **Role:** 1-sentence architectural purpose in this lens.',
+    '   - **Key Exports & Contracts:** Primary functions, classes, types, or endpoints.',
+    '   - **Dependencies & Side Effects:** Upstream/downstream collaborators, I/O, state mutations.',
+    '   - **Invariants & Gotchas:** Edge cases, auth/validation rules, ordering constraints.',
+    '4. Set documentTitle to the proposed KB Name and documentPreamble to the proposed KB Description.',
+    persist
+      ? '5. Call upsert_knowledge_base to persist the manifest.kb.yaml and *.kb.md files with fresh SHA-256 hashes.'
+      : '5. Call curate_ui_selection with action: "replace", all entries in mode: "description", and revealPanel: true so the developer can review and click KB -> Save Descriptions to KB... (only call upsert_knowledge_base directly if asked to persist).',
   ].join('\n');
 }
 
@@ -1346,16 +1532,6 @@ async function saveContextPreset(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  const refused = await refusePresetMutation(
-    host,
-    session,
-    resolved.workspace.name,
-    'save_context_preset',
-  );
-  if (refused !== undefined) {
-    return refused;
-  }
-  await prepareSessionTree(session);
   const name = args.name.trim();
   if (name === '' || name.length > 80) {
     return toolError(
@@ -1379,11 +1555,39 @@ async function saveContextPreset(
     targetDirectory = normalizedDir;
   }
 
+  let targetPartMaxKB: number | undefined;
+  if (args.targetPartMaxKB !== undefined) {
+    const normalizedBudget = normalizePartMaxKB(args.targetPartMaxKB);
+    if (normalizedBudget === undefined) {
+      return toolError('targetPartMaxKB must be an integer >= 1.');
+    }
+    targetPartMaxKB = normalizedBudget;
+  }
+
   const mode =
     args.mode ??
     (args.parts !== undefined && args.entries === undefined
       ? 'split'
       : 'standalone');
+  if (mode === 'split') {
+    if (args.parts === undefined || args.parts.length === 0) {
+      return toolError('Split presets require at least one part in "parts".');
+    }
+  } else if (args.entries === undefined || args.entries.length === 0) {
+    return toolError(
+      'Standalone presets require at least one entry in "entries".',
+    );
+  }
+
+  if (session.presetStore === undefined) {
+    return toolError('Preset storage is not available in this host.');
+  }
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+
+  await prepareSessionTree(session);
   const documentTitle = titled(
     args.documentTitle,
     name,
@@ -1395,14 +1599,20 @@ async function saveContextPreset(
     args.taskTemplateId,
     args.taskCustomText,
   );
+  const approvalTargetPath =
+    scope === 'shared'
+      ? (args.filePath ??
+        `${targetDirectory ?? session.config.presets.directories[0] ?? DEFAULT_PRESETS_DIRECTORY}/${presetSlug(name)}.ctx.yaml`)
+      : `local preset "${name}"`;
 
   if (mode === 'split') {
-    if (args.parts === undefined || args.parts.length === 0) {
+    const splitParts = args.parts;
+    if (splitParts === undefined || splitParts.length === 0) {
       return toolError('Split presets require at least one part in "parts".');
     }
     const loaded = await loadAnchoredSplitParts(
       session,
-      args.parts,
+      splitParts,
       args.customRoot,
     );
     if (!loaded.ok) {
@@ -1410,6 +1620,21 @@ async function saveContextPreset(
     }
     const anchoredParts = loaded.parts;
     const resolvedCustomRoot = loaded.customRoot;
+    const fileCount = anchoredParts.reduce(
+      (sum, part) => sum + part.files.length,
+      0,
+    );
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'preset',
+      actionLabel: 'save_context_preset',
+      targetPath: approvalTargetPath,
+      itemCount: fileCount,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
 
     const preview = await buildSplitBundle(
       session.access,
@@ -1432,7 +1657,7 @@ async function saveContextPreset(
           preamble: part.preamble,
           files: part.files.map(savedPresetFileToBundleRequest),
         })),
-        targetPartMaxKB: args.targetPartMaxKB,
+        targetPartMaxKB,
         ...renderOptions(session, format, savedScrub),
       },
     );
@@ -1453,9 +1678,7 @@ async function saveContextPreset(
         customRoot: resolvedCustomRoot,
         files: anchoredParts.flatMap((part) => part.files),
         parts: anchoredParts,
-        ...(args.targetPartMaxKB !== undefined
-          ? { targetPartMaxKB: args.targetPartMaxKB }
-          : {}),
+        ...(targetPartMaxKB !== undefined ? { targetPartMaxKB } : {}),
         ...(args.outputFormat !== undefined
           ? { outputFormat: args.outputFormat }
           : {}),
@@ -1477,10 +1700,6 @@ async function saveContextPreset(
     }
 
     const tokens = preview.ok ? preview.totalEstimatedTokens : 0;
-    const fileCount = anchoredParts.reduce(
-      (sum, part) => sum + part.files.length,
-      0,
-    );
     host.notify(
       `Saved split context preset '${name}' (${scope}, ${anchoredParts.length} parts, ${fileCount} files, ~${formatTokenEstimate(tokens)} est. tokens)`,
     );
@@ -1498,9 +1717,7 @@ async function saveContextPreset(
         action: 'replace',
         mode: 'split',
         parts: syncParts,
-        ...(args.targetPartMaxKB !== undefined
-          ? { targetPartMaxKB: args.targetPartMaxKB }
-          : {}),
+        ...(targetPartMaxKB !== undefined ? { targetPartMaxKB } : {}),
         files: anchoredParts.flatMap((part) => part.files),
         customRoot: resolvedCustomRoot,
         customRootProvided: true,
@@ -1550,18 +1767,30 @@ async function saveContextPreset(
     return toolJson(summary);
   }
 
-  if (args.entries === undefined || args.entries.length === 0) {
+  const standaloneEntries = args.entries;
+  if (standaloneEntries === undefined || standaloneEntries.length === 0) {
     return toolError(
       'Standalone presets require at least one entry in "entries".',
     );
   }
-  await session.ensurePathsInTree(args.entries.map((entry) => entry.path));
+  await session.ensurePathsInTree(standaloneEntries.map((entry) => entry.path));
   const validated = await session.validateEntries({
     customRoot: args.customRoot,
-    entries: args.entries.map(asCurated),
+    entries: standaloneEntries.map(asCurated),
   });
   if (!validated.ok) {
     return toolError(validated.errors.join('\n'));
+  }
+  const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'preset',
+    actionLabel: 'save_context_preset',
+    targetPath: approvalTargetPath,
+    itemCount: validated.files.length,
+    itemUnit: 'file',
+  });
+  if (approvalRefused !== undefined) {
+    return approvalRefused;
   }
   const preview = await session.bundle({
     policy: 'stateless',
@@ -1685,16 +1914,6 @@ async function crystallizeContextSnapshot(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  const refused = await refusePresetMutation(
-    host,
-    session,
-    resolved.workspace.name,
-    'crystallize_context_snapshot',
-  );
-  if (refused !== undefined) {
-    return refused;
-  }
-  await prepareSessionTree(session);
 
   let snapshotsDir: string | undefined;
   if (args.snapshotsDir !== undefined) {
@@ -1712,11 +1931,24 @@ async function crystallizeContextSnapshot(
   }
 
   const source = args.source ?? 'active';
+  const presetName = source === 'preset' ? (args.presetName?.trim() ?? '') : '';
+  if (source === 'preset' && presetName === '') {
+    return toolError('Pass presetName when source is "preset".');
+  }
+
+  if (typeof host.crystallizeSnapshot !== 'function') {
+    return toolError('Snapshot storage is not available in this host.');
+  }
+
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+
+  const targetDir = snapshotsDir ?? session.config.snapshots.directory;
+  await prepareSessionTree(session);
+
   if (source === 'preset') {
-    const presetName = args.presetName?.trim() ?? '';
-    if (presetName === '') {
-      return toolError('Pass presetName when source is "preset".');
-    }
     const loaded = await session.presetStore.load();
     const picked = pickPreset(
       loaded.presets,
@@ -1758,13 +1990,24 @@ async function crystallizeContextSnapshot(
           [...splitResult.errors, ...splitResult.copyBlockers].join('\n'),
         );
       }
+      const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+        workspaceName: resolved.workspace.name,
+        actionType: 'snapshot',
+        actionLabel: 'crystallize_context_snapshot',
+        targetPath: targetDir,
+        itemCount: splitResult.parts.length + 1,
+        itemUnit: 'file',
+      });
+      if (approvalRefused !== undefined) {
+        return approvalRefused;
+      }
       const crystallized = await host.crystallizeSnapshot(
         resolved.workspace.name,
         {
           kind: 'split',
           bundle: splitResult,
           presetName: picked.preset.name,
-          snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+          snapshotsDir: targetDir,
           ...crystallizeScrubField(session, picked.preset.scrubReplacements),
           ...presetRouting,
         },
@@ -1788,6 +2031,17 @@ async function crystallizeContextSnapshot(
     if (!result.ok || result.markdown === undefined) {
       return toolError([...result.errors, ...result.copyBlockers].join('\n'));
     }
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'snapshot',
+      actionLabel: 'crystallize_context_snapshot',
+      targetPath: targetDir,
+      itemCount: 1,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
     const crystallized = await host.crystallizeSnapshot(
       resolved.workspace.name,
       {
@@ -1796,7 +2050,7 @@ async function crystallizeContextSnapshot(
         format,
         title: picked.preset.documentTitle,
         presetName: picked.preset.name,
-        snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+        snapshotsDir: targetDir,
         redactedMatchCount: result.redactedMatchCount,
         ...crystallizeScrubField(session, picked.preset.scrubReplacements),
         ...presetRouting,
@@ -1827,13 +2081,24 @@ async function crystallizeContextSnapshot(
           'Could not render the active split context.',
       );
     }
+    const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+      workspaceName: resolved.workspace.name,
+      actionType: 'snapshot',
+      actionLabel: 'crystallize_context_snapshot',
+      targetPath: targetDir,
+      itemCount: split.parts.length + 1,
+      itemUnit: 'file',
+    });
+    if (approvalRefused !== undefined) {
+      return approvalRefused;
+    }
     const crystallized = await host.crystallizeSnapshot(
       resolved.workspace.name,
       {
         kind: 'split',
         bundle: split,
         presetName: session.snapshot.activePresetName,
-        snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+        snapshotsDir: targetDir,
         ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
         sourcePaths: session.snapshot.files.map(
           (file) => file.workspaceRelPath,
@@ -1865,6 +2130,17 @@ async function crystallizeContextSnapshot(
         'Could not render the active context.',
     );
   }
+  const approvalRefused = await confirmDiskMutationOrRefuse(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'snapshot',
+    actionLabel: 'crystallize_context_snapshot',
+    targetPath: targetDir,
+    itemCount: 1,
+    itemUnit: 'file',
+  });
+  if (approvalRefused !== undefined) {
+    return approvalRefused;
+  }
   const format =
     args.outputFormat ??
     session.snapshot.outputFormat ??
@@ -1875,7 +2151,7 @@ async function crystallizeContextSnapshot(
     format,
     title: session.snapshot.documentTitle,
     presetName: session.snapshot.activePresetName,
-    snapshotsDir: snapshotsDir ?? session.config.snapshots.directory,
+    snapshotsDir: targetDir,
     redactedMatchCount: active.redactedMatchCount,
     ...crystallizeScrubField(session, session.snapshot.scrubReplacements),
     sourcePaths: session.snapshot.files.map((file) => file.workspaceRelPath),
@@ -2063,10 +2339,10 @@ async function curateUiSelection(
     return toolError(resolved.message);
   }
   const session = resolved.workspace.session;
-  await prepareSessionTree(session);
   if (!session.config.mcp.allowUiMutation) {
     return toolError(UI_MUTATION_DISABLED);
   }
+  await prepareSessionTree(session);
   const action = args.action ?? 'replace';
   if (
     args.mode === 'split' &&
@@ -2272,6 +2548,280 @@ async function curateSplitSelection(
     warnings: [...preview.warnings, ...preview.copyBlockers, ...preview.errors],
     mode: 'split',
     partCount: preview.parts.length,
+  });
+}
+
+async function listKnowledgeBasesTool(
+  host: McpToolHost,
+  args: {
+    workspaceFolder?: string;
+    kbDir?: string;
+    statusFilter?: 'all' | KbEntryStatus;
+    includeDescriptions?: boolean;
+  },
+): Promise<CallToolResult> {
+  if (host.workspaces().length > 1) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const resolved = resolveWorkspace(host, args.workspaceFolder);
+  if (!resolved.ok) {
+    return toolError(resolved.message);
+  }
+  const session = resolved.workspace.session;
+  if (session.isMultiRoot === true) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const store = host.kbStoreFor?.(resolved.workspace.name);
+  if (store === undefined) {
+    return toolError(KB_STORE_UNAVAILABLE);
+  }
+
+  let requestedKbDir: string | undefined;
+  if (args.kbDir !== undefined && args.kbDir.trim() !== '') {
+    const normalized = toWorkspaceRelative(args.kbDir);
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      return toolError(
+        `Invalid kbDir "${args.kbDir}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+    requestedKbDir = normalized;
+  }
+
+  const rawKbs =
+    requestedKbDir !== undefined
+      ? (() =>
+          store
+            .get(requestedKbDir)
+            .then((kb) => (kb === undefined ? [] : [kb])))()
+      : store.discover(session.config.knowledgeBases.globs);
+
+  const statusFilter = args.statusFilter ?? 'all';
+  const includeDescriptions = args.includeDescriptions !== false;
+  const discovered = await rawKbs;
+  const knowledgeBases = discovered
+    .map((kb) => {
+      const filteredEntries =
+        statusFilter === 'all'
+          ? kb.entries
+          : kb.entries.filter((entry) => entry.status === statusFilter);
+      const entries = includeDescriptions
+        ? filteredEntries
+        : filteredEntries.map((entry) => ({
+            targetPath: entry.targetPath,
+            workspaceRelPath: entry.workspaceRelPath,
+            artifactRelPath: entry.artifactRelPath,
+            status: entry.status,
+            ...(entry.sourceBytes !== undefined
+              ? { sourceBytes: entry.sourceBytes }
+              : {}),
+            ...(entry.currentBytes !== undefined
+              ? { currentBytes: entry.currentBytes }
+              : {}),
+            ...(entry.updatedAt !== undefined
+              ? { updatedAt: entry.updatedAt }
+              : {}),
+          }));
+      return {
+        ...kb,
+        entries,
+      };
+    })
+    .filter(
+      (kb) =>
+        requestedKbDir !== undefined ||
+        statusFilter === 'all' ||
+        kb.entries.length > 0,
+    );
+
+  return toolJson({
+    count: knowledgeBases.length,
+    knowledgeBases,
+  });
+}
+
+async function upsertKnowledgeBaseTool(
+  host: McpToolHost,
+  args: {
+    workspaceFolder?: string;
+    kbDir?: string;
+    slug?: string;
+    name?: string;
+    description?: string;
+    entries?: z.infer<typeof kbEntryInput>[];
+    deletePaths?: string[];
+    openInUi?: boolean;
+  },
+): Promise<CallToolResult> {
+  if (host.workspaces().length > 1) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+  const resolved = resolveWorkspace(host, args.workspaceFolder);
+  if (!resolved.ok) {
+    return toolError(resolved.message);
+  }
+  const session = resolved.workspace.session;
+  if (session.isMultiRoot === true) {
+    return toolError(KB_MULTI_ROOT_ERROR);
+  }
+
+  let kbDir: string;
+  if (args.kbDir !== undefined && args.kbDir.trim() !== '') {
+    const normalized = toWorkspaceRelative(args.kbDir);
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      return toolError(
+        `Invalid kbDir "${args.kbDir}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+    kbDir = normalized;
+  } else {
+    kbDir = `.ccb/kb/${kbSlug(args.slug ?? args.name ?? 'default')}`;
+  }
+
+  const entries = (args.entries ?? []).map((entry) => ({
+    workspaceRelPath: entry.path,
+    description: entry.description,
+  }));
+  const deletePaths = args.deletePaths ?? [];
+
+  if (
+    entries.length === 0 &&
+    deletePaths.length === 0 &&
+    args.name === undefined &&
+    args.description === undefined
+  ) {
+    return toolError(
+      'Provide at least one entry, deletePaths item, name, or description.',
+    );
+  }
+
+  for (const entry of entries) {
+    const rel = toWorkspaceRelative(entry.workspaceRelPath);
+    if (rel === undefined || rel === '' || isGitInternalPath(rel)) {
+      return toolError(
+        `Invalid target file path "${entry.workspaceRelPath}". Must be a workspace-relative file outside .git.`,
+      );
+    }
+    if (matchSensitiveFile(rel, session.config.sensitiveFiles) !== undefined) {
+      return toolError(
+        `Refusing to add sensitive file "${rel}" to Knowledge Base: sensitive files are never read or hashed.`,
+      );
+    }
+    if (entry.description.trim() === '') {
+      return toolError(`Description for "${rel}" must be non-empty.`);
+    }
+  }
+  for (const rawDeletePath of deletePaths) {
+    const rel = toWorkspaceRelative(rawDeletePath);
+    if (rel === undefined || rel === '' || isGitInternalPath(rel)) {
+      return toolError(
+        `Invalid delete path "${rawDeletePath}". Must be a workspace-relative path outside .git.`,
+      );
+    }
+  }
+
+  const store = host.kbStoreFor?.(resolved.workspace.name);
+  if (store === undefined) {
+    return toolError(KB_STORE_UNAVAILABLE);
+  }
+
+  const refused = await refusePresetMutation(host, session, {
+    workspaceName: resolved.workspace.name,
+    actionType: 'knowledgeBase',
+    actionLabel: 'upsert_knowledge_base',
+    targetPath: kbDir,
+    itemCount: entries.length + deletePaths.length,
+    itemUnit: 'entry',
+  });
+  if (refused !== undefined) {
+    return refused;
+  }
+
+  let result;
+  try {
+    result = await store.upsert({
+      kbDir,
+      ...(args.name !== undefined ? { name: args.name } : {}),
+      ...(args.description !== undefined
+        ? { description: args.description }
+        : {}),
+      entries,
+      deletePaths,
+      sensitiveFiles: session.config.sensitiveFiles,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Could not upsert the Knowledge Base.';
+    return toolError(message);
+  }
+
+  host.knowledgeBasesChanged?.(resolved.workspace.name);
+  host.notify(
+    `Updated Knowledge Base '${result.knowledgeBase.name}' (${result.kbDir}, ${result.writtenArtifacts.length} written, ${result.deletedArtifacts.length} deleted)`,
+  );
+
+  if (args.openInUi === true && session.config.mcp.allowUiMutation) {
+    const writtenPathSet = new Set(
+      entries
+        .map((entry) => toWorkspaceRelative(entry.workspaceRelPath))
+        .filter((p): p is string => p !== undefined && p !== ''),
+    );
+    const uiEntries =
+      writtenPathSet.size > 0
+        ? result.knowledgeBase.entries.filter((entry) =>
+            writtenPathSet.has(entry.workspaceRelPath),
+          )
+        : result.knowledgeBase.entries.filter(
+            (entry) => entry.status !== 'missing_target',
+          );
+    if (uiEntries.length > 0) {
+      await prepareSessionTree(session);
+      await session.ensurePathsInTree(
+        uiEntries.map((entry) => entry.workspaceRelPath),
+      );
+      const validated = await session.validateEntries({
+        entries: uiEntries.map((entry) => ({
+          path: entry.workspaceRelPath,
+          mode: 'description' as const,
+          description: entry.description,
+        })),
+      });
+      if (validated.ok) {
+        writeSelection(session, {
+          action: 'replace',
+          mode: 'standalone',
+          files: validated.files.map(toSavedFile),
+          customRoot: validated.customRoot,
+          customRootProvided: true,
+          documentTitle: result.knowledgeBase.name,
+          documentPreamble: result.knowledgeBase.description ?? '',
+          activePresetName: '',
+          activePresetScope: null,
+          activePresetFilePath: null,
+        });
+        host.revealCurated(resolved.workspace.name);
+      }
+    }
+  }
+
+  return toolJson({
+    kbDir: result.kbDir,
+    anchorRoot: result.anchorRoot,
+    name: result.knowledgeBase.name,
+    writtenArtifacts: result.writtenArtifacts,
+    deletedArtifacts: result.deletedArtifacts,
+    entryCount: result.knowledgeBase.entryCount,
+    staleCount: result.knowledgeBase.staleCount,
+    missingCount: result.knowledgeBase.missingCount,
   });
 }
 
@@ -2508,9 +3058,12 @@ function findSavedPreset(
   );
   return named.length === 1
     ? named[0]
-    : named.find(
-        (preset) => fileDirname(preset.filePath) === '.code-context/presets',
-      );
+    : (named.find(
+        (preset) => fileDirname(preset.filePath) === DEFAULT_PRESETS_DIRECTORY,
+      ) ??
+        named.find(
+          (preset) => fileDirname(preset.filePath) === LEGACY_PRESETS_DIRECTORY,
+        ));
 }
 
 function savedPresetFilePath(
@@ -2786,27 +3339,47 @@ function previewWarnings(result: BundleResult): string[] {
   return [...result.warnings, ...result.copyBlockers, ...result.errors];
 }
 
-async function refusePresetMutation(
-  host: McpToolHost,
+function refusePresetMutationPolicy(
   session: BuilderSession,
-  workspaceName: string,
-  actionLabel: string,
-): Promise<CallToolResult | undefined> {
+): CallToolResult | undefined {
   if (!session.config.mcp.allowPresetMutation) {
     return toolError(PRESET_MUTATION_DISABLED);
   }
-  const policy = session.config.mcp.presetMutationPolicy;
-  if (policy === 'never') {
+  if (session.config.mcp.presetMutationPolicy === 'never') {
     return toolError(PRESET_MUTATION_NEVER);
   }
-  if (policy === 'always') {
+  return undefined;
+}
+
+async function confirmDiskMutationOrRefuse(
+  host: McpToolHost,
+  session: BuilderSession,
+  details: McpWriteApprovalRequest,
+): Promise<CallToolResult | undefined> {
+  if (session.config.mcp.presetMutationPolicy === 'always') {
     return undefined;
   }
-  const allowed = await host.confirmDiskMutation(workspaceName, actionLabel);
+  const allowed = await host.confirmDiskMutation(
+    details.workspaceName,
+    details.actionLabel,
+    details,
+  );
   if (!allowed) {
     return toolError(PRESET_MUTATION_DENIED);
   }
   return undefined;
+}
+
+async function refusePresetMutation(
+  host: McpToolHost,
+  session: BuilderSession,
+  details: McpWriteApprovalRequest,
+): Promise<CallToolResult | undefined> {
+  const policyRefused = refusePresetMutationPolicy(session);
+  if (policyRefused !== undefined) {
+    return policyRefused;
+  }
+  return confirmDiskMutationOrRefuse(host, session, details);
 }
 
 function resultFormat(

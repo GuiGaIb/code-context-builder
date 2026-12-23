@@ -39,8 +39,8 @@
       "description": "Optional output format override ('markdown' or 'xml'). Omit to use the workspace setting."
     },
     "targetPartMaxKB": {
-      "type": "number",
-      "exclusiveMinimum": 0,
+      "type": "integer",
+      "minimum": 1,
       "description": "Soft per-part size budget in KB when mode is 'split'."
     },
     "documentTitle": {

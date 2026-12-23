@@ -22,13 +22,13 @@
     },
     "typecheck": {
       "executor": "nx:run-commands",
+      "dependsOn": ["^build"],
       "options": {
         "command": "tsc -b apps/webview-ui/tsconfig.json"
       }
     },
     "test-ci": {
       "executor": "nx:run-commands",
-      "dependsOn": ["^build"],
       "inputs": ["default", "^production"],
       "cache": true,
       "options": {

@@ -56,7 +56,6 @@
       "cache": true
     },
     "test-ci": {
-      "dependsOn": ["^build", "..."],
       "inputs": ["default", "^production"],
       "cache": true
     }
