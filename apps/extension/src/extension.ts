@@ -1,4 +1,3 @@
-import * as vscode from 'vscode';
 import {
   rangeSpecsFromSelections,
   type EditorSelectionSpan,
@@ -12,7 +11,33 @@ import {
 import { migrateLegacyJsonPresets } from '@ccb/core/presetMigration';
 import { isGitInternalPath } from '@ccb/core/selection';
 import { scanWorkspace, type WorkspaceNode } from '@ccb/core/workspaceScanner';
+import { getBuilderSession } from '@ccb/node-core/BuilderSession';
+import {
+  copyMcpCliCommand,
+  copyMcpConfig,
+  restartMcpServer,
+} from '@ccb/node-core/mcp/mcpSignals';
+import * as vscode from 'vscode';
+import { pickWorkspaceFolder } from './host/activeSession';
+import {
+  migrateCodeContextDirCommand,
+  offerLegacyCodeContextDirMigration,
+} from './host/ccbMigrationCommand';
+import {
+  CompositeWorkspaceAccess,
+  mountWorkspaceFolders,
+} from './host/compositeWorkspaceFs';
+import { copyActiveContext } from './host/copyActiveContext';
+import { bindEgressLogger, openEgressLog } from './host/egressLogger';
 import { readExtensionConfig } from './host/extensionConfig';
+import {
+  applyKbToActiveContextCommand,
+  loadKbInBuilderCommand,
+  openKbManifestCommand,
+  openKbTargetFileCommand,
+  refreshKnowledgeBasesCommand,
+  type KbCommandTarget,
+} from './host/kbCommands';
 import {
   clearActiveContextCommand,
   copyPresetBundleCommand,
@@ -27,25 +52,6 @@ import {
   type PresetCommandTarget,
 } from './host/presetCommands';
 import {
-  createLegacyMigrationAccess,
-  emitPresetsChanged,
-  hasLegacyJsonPresetsFile,
-} from './host/vscodePresetStore';
-import {
-  CompositeWorkspaceAccess,
-  mountWorkspaceFolders,
-} from './host/compositeWorkspaceFs';
-import {
-  areSameWorkspaceFolders,
-  createVscodeWorkspaceFs,
-  workspaceFolderKey,
-  workspacePathFromUri,
-} from './host/vscodeWorkspaceFs';
-import { copyActiveContext } from './host/copyActiveContext';
-import { bindEgressLogger, openEgressLog } from './host/egressLogger';
-import { pickWorkspaceFolder } from './host/activeSession';
-import { getBuilderSession } from '@ccb/node-core/BuilderSession';
-import {
   installWorkspaceSkillsCommand,
   startSkillProvisioning,
 } from './host/skillCommands';
@@ -55,12 +61,18 @@ import {
 } from './host/snapshotDiff';
 import { SNAPSHOT_DIFF_SCHEME } from './host/snapshotDiffModel';
 import { StatusBarController } from './host/StatusBarController';
-import { disposeMcpController, startMcpController } from './mcp/mcpController';
 import {
-  copyMcpCliCommand,
-  copyMcpConfig,
-  restartMcpServer,
-} from '@ccb/node-core/mcp/mcpSignals';
+  createLegacyMigrationAccess,
+  emitPresetsChanged,
+  hasLegacyJsonPresetsFile,
+} from './host/vscodePresetStore';
+import {
+  areSameWorkspaceFolders,
+  createVscodeWorkspaceFs,
+  workspaceFolderKey,
+  workspacePathFromUri,
+} from './host/vscodeWorkspaceFs';
+import { disposeMcpController, startMcpController } from './mcp/mcpController';
 import { ContextBuilderPanel } from './panel/ContextBuilderPanel';
 import {
   SettingsPanel,
@@ -69,18 +81,6 @@ import {
 import { ActiveContextTreeProvider } from './sidebar/ActiveContextTreeProvider';
 import { KnowledgeBasesTreeProvider } from './sidebar/KnowledgeBasesTreeProvider';
 import { PresetsTreeProvider } from './sidebar/PresetsTreeProvider';
-import {
-  migrateCodeContextDirCommand,
-  offerLegacyCodeContextDirMigration,
-} from './host/ccbMigrationCommand';
-import {
-  applyKbToActiveContextCommand,
-  loadKbInBuilderCommand,
-  openKbManifestCommand,
-  openKbTargetFileCommand,
-  refreshKnowledgeBasesCommand,
-  type KbCommandTarget,
-} from './host/kbCommands';
 
 const LEGACY_MIGRATION_DISMISSED_KEY =
   'codeContextBuilder.legacyMigrationDismissedFolders';
@@ -158,13 +158,14 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.migrateLegacyPresets',
-      () => runCommand(() => migrateLegacyPresetsCommand()),
+      (folder?: vscode.WorkspaceFolder) =>
+        runCommand(() => migrateLegacyPresetsCommand(folder)),
     ),
     vscode.commands.registerCommand(
       'codeContextBuilder.migrateCodeContextDir',
-      () =>
+      (folder?: vscode.WorkspaceFolder) =>
         runCommand(async () => {
-          await migrateCodeContextDirCommand();
+          await migrateCodeContextDirCommand(folder);
         }),
     ),
     vscode.commands.registerCommand(
@@ -592,7 +593,7 @@ async function collectWorkspacePreviewPaths(): Promise<WorkspacePreviewPaths> {
     return extractPreviewPaths(tree, knownAliases);
   }
 
-  const folder = folders[0]!;
+  const folder = folders[0]!; // test comment
   const existing = getBuilderSession(workspaceFolderKey(folder.uri));
   const tree =
     existing !== undefined

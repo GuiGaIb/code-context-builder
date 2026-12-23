@@ -8,6 +8,7 @@ import {
 } from '@ccb/core/knowledgeBase';
 import {
   BINARY_DESCRIPTION,
+  draftTokens,
   fileLimitState,
   SENSITIVE_MANUAL_MESSAGE,
   type FileDraft,
@@ -143,17 +144,64 @@ function ApplyKbSummariesForm(
     [draftByPath, props.customRoot, props.tree, selectedKb],
   );
 
-  const visibleEntries = addUnselected
-    ? [...matchedSelected, ...unselectedEntries]
-    : matchedSelected;
+  const visibleEntries = useMemo(
+    () =>
+      addUnselected
+        ? [...matchedSelected, ...unselectedEntries]
+        : matchedSelected,
+    [addUnselected, matchedSelected, unselectedEntries],
+  );
 
   const [checked, setChecked] = useState<ReadonlySet<string>>(() =>
     defaultCheckedPaths(visibleEntries),
   );
 
+  const resetKey = `${selectedKb?.kbDir ?? ''}\0${addUnselected ? '1' : '0'}`;
+  const lastResetKeyRef = useRef(resetKey);
+  const knownPathsRef = useRef<ReadonlySet<string>>(
+    new Set(visibleEntries.map((entry) => entry.workspaceRelPath)),
+  );
+
   useEffect(() => {
-    setChecked(defaultCheckedPaths(visibleEntries));
-  }, [selectedKb?.kbDir, addUnselected, selectedKb?.entries]);
+    if (lastResetKeyRef.current !== resetKey) {
+      lastResetKeyRef.current = resetKey;
+      knownPathsRef.current = new Set(
+        visibleEntries.map((entry) => entry.workspaceRelPath),
+      );
+      setChecked(defaultCheckedPaths(visibleEntries));
+      return;
+    }
+    const prevKnown = knownPathsRef.current;
+    const nextKnown = new Set(
+      visibleEntries.map((entry) => entry.workspaceRelPath),
+    );
+    knownPathsRef.current = nextKnown;
+    setChecked((current) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const entry of visibleEntries) {
+        if (entry.status === 'missing_target') {
+          if (current.has(entry.workspaceRelPath)) {
+            changed = true;
+          }
+          continue;
+        }
+        if (
+          current.has(entry.workspaceRelPath) ||
+          !prevKnown.has(entry.workspaceRelPath)
+        ) {
+          next.add(entry.workspaceRelPath);
+          if (!current.has(entry.workspaceRelPath)) {
+            changed = true;
+          }
+        }
+      }
+      if (!changed && next.size === current.size) {
+        return current;
+      }
+      return next;
+    });
+  }, [resetKey, visibleEntries]);
 
   const rows: ApplyRow[] = visibleEntries.map((entry) => {
     const draft = draftByPath.get(entry.workspaceRelPath);
@@ -354,7 +402,9 @@ function SaveDescriptionsForm(
   const [directoryEdited, setDirectoryEdited] = useState(false);
   const [description, setDescription] = useState(props.documentPreamble);
 
-  const selectedKb = props.knowledgeBases.find((kb) => kb.kbDir === kbDir);
+  const selectedKb =
+    props.knowledgeBases.find((kb) => kb.kbDir === kbDir) ??
+    props.knowledgeBases[0];
   const existingPaths = useMemo(() => {
     const paths = new Set<string>();
     for (const entry of selectedKb?.entries ?? []) {
@@ -629,15 +679,10 @@ function currentPayload(
 ): { bytes: number; tokens: number } {
   if (draft !== undefined) {
     const bytes = fileLimitState(draft, limits).effectiveBytes;
-    if (draft.mode === 'description') {
-      return { bytes, tokens: estimateTokens(draft.description) };
-    }
-    if (draft.content !== undefined) {
-      return { bytes, tokens: estimateTokens(draft.content) };
-    }
+    const tokens = draftTokens(draft);
     return {
       bytes,
-      tokens: bytes > 0 ? Math.ceil(bytes / 3.6) : 0,
+      tokens: tokens > 0 || bytes === 0 ? tokens : Math.ceil(bytes / 3.6),
     };
   }
   const bytes = entry.currentBytes ?? entry.sourceBytes ?? 0;

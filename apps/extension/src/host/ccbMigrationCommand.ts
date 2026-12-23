@@ -84,15 +84,18 @@ export function createVscodeCcbDirMigrationAccess(
       if (relative === undefined || relative === '') {
         return;
       }
+      const uri = joinWorkspaceRelPath(folder.uri, relative);
       try {
-        await vscode.workspace.fs.delete(
-          joinWorkspaceRelPath(folder.uri, relative),
-          { recursive: false, useTrash: false },
-        );
-      } catch (error) {
-        if (!isFileMissing(error) && !isDirectoryNotEmpty(error)) {
-          throw error;
+        const entries = await vscode.workspace.fs.readDirectory(uri);
+        if (entries.length > 0) {
+          return;
         }
+        await vscode.workspace.fs.delete(uri, {
+          recursive: false,
+          useTrash: false,
+        });
+      } catch {
+        // Best-effort cleanup after files were already moved.
       }
     },
   };
@@ -322,18 +325,6 @@ function isFileMissing(error: unknown): boolean {
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { code?: unknown }).code;
     return code === 'FileNotFound' || code === 'ENOENT';
-  }
-  return false;
-}
-
-function isDirectoryNotEmpty(error: unknown): boolean {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code?: unknown }).code;
-    return (
-      code === 'ENOTEMPTY' ||
-      code === 'FileNotFound' ||
-      code === 'NoPermissions'
-    );
   }
   return false;
 }

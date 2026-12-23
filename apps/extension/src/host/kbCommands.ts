@@ -156,6 +156,12 @@ async function stageKnowledgeBase(
     return;
   }
 
+  if (mode === 'replace') {
+    await session.ensurePathsInTree(
+      usable.map((entry) => entry.workspaceRelPath),
+    );
+  }
+
   const current = session.snapshot;
   let files: SessionSyncFile[];
   if (mode === 'replace') {
@@ -201,6 +207,15 @@ async function stageKnowledgeBase(
     documentTitle: mode === 'replace' ? kb.name : current.documentTitle,
     documentPreamble:
       mode === 'replace' ? (kb.description ?? '') : current.documentPreamble,
+    ...(mode === 'overlay' && current.taskTemplateId !== undefined
+      ? { taskTemplateId: current.taskTemplateId }
+      : {}),
+    ...(mode === 'overlay' && current.taskCustomText !== undefined
+      ? { taskCustomText: current.taskCustomText }
+      : {}),
+    ...(mode === 'overlay' && current.scrubReplacements !== undefined
+      ? { scrubReplacements: current.scrubReplacements }
+      : {}),
     customRoot: mode === 'replace' ? '' : current.customRoot,
     totalSizeAck: false,
     files,
@@ -322,10 +337,9 @@ function kbDirFromUri(
     return undefined;
   }
   if (relative.endsWith('.kb.md')) {
-    const parts = relative.split('/');
-    const kbIndex = parts.lastIndexOf('kb');
-    if (kbIndex >= 0 && parts[kbIndex - 1] === '.ccb' && parts[kbIndex + 1]) {
-      return parts.slice(0, kbIndex + 2).join('/');
+    const match = /^((?:.+?\/)?\.ccb\/kb\/[^/]+)\//.exec(relative);
+    if (match?.[1] !== undefined) {
+      return match[1];
     }
   }
   return undefined;

@@ -98,9 +98,11 @@ export class PresetsTreeProvider
         item.tooltip = element.tooltip;
         item.contextValue = element.contextValue;
         item.iconPath = new vscode.ThemeIcon('warning');
+        const folder = findFolderByKey(element.folderKey);
         item.command = {
           command: 'codeContextBuilder.migrateLegacyPresets',
           title: 'Migrate Legacy Presets',
+          ...(folder !== undefined ? { arguments: [folder] } : {}),
         };
         return item;
       }
@@ -114,9 +116,11 @@ export class PresetsTreeProvider
         item.tooltip = element.tooltip;
         item.contextValue = element.contextValue;
         item.iconPath = new vscode.ThemeIcon('warning');
+        const folder = findFolderByKey(element.folderKey);
         item.command = {
           command: 'codeContextBuilder.migrateCodeContextDir',
           title: 'Move Legacy .code-context Folder to .ccb',
+          ...(folder !== undefined ? { arguments: [folder] } : {}),
         };
         return item;
       }

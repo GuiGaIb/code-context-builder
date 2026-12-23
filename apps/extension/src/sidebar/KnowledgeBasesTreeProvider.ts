@@ -24,6 +24,7 @@ export class KnowledgeBasesTreeProvider
   private debounceTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private trackedTargets = new Set<string>();
+  private trackedKbDirs = new Set<string>();
 
   constructor() {
     this.subscriptions.push(
@@ -126,6 +127,7 @@ export class KnowledgeBasesTreeProvider
     const folders = vscode.workspace.workspaceFolders ?? [];
     if (folders.length !== 1) {
       this.trackedTargets = new Set();
+      this.trackedKbDirs = new Set();
       return projectKnowledgeBasesTree({
         folderCount: folders.length,
         kbs: [],
@@ -135,6 +137,7 @@ export class KnowledgeBasesTreeProvider
     const folder = folders[0];
     if (folder === undefined) {
       this.trackedTargets = new Set();
+      this.trackedKbDirs = new Set();
       return projectKnowledgeBasesTree({
         folderCount: 0,
         kbs: [],
@@ -147,6 +150,7 @@ export class KnowledgeBasesTreeProvider
     this.trackedTargets = new Set(
       kbs.flatMap((kb) => kb.entries.map((entry) => entry.workspaceRelPath)),
     );
+    this.trackedKbDirs = new Set(kbs.map((kb) => kb.kbDir));
     return projectKnowledgeBasesTree({
       folderCount: 1,
       folderKey: workspaceFolderKey(folder.uri),
@@ -177,13 +181,31 @@ export class KnowledgeBasesTreeProvider
           relative !== '' &&
           !relative.endsWith('.kb.md') &&
           !relative.endsWith('manifest.kb.yaml') &&
-          !this.trackedTargets.has(relative)
+          !this.isTrackedPathOrAncestor(relative)
         ) {
           return;
         }
       }
     }
     this.scheduleRefresh();
+  }
+
+  private isTrackedPathOrAncestor(relative: string): boolean {
+    if (this.trackedTargets.has(relative) || this.trackedKbDirs.has(relative)) {
+      return true;
+    }
+    const prefix = `${relative}/`;
+    for (const target of this.trackedTargets) {
+      if (target.startsWith(prefix)) {
+        return true;
+      }
+    }
+    for (const kbDir of this.trackedKbDirs) {
+      if (kbDir.startsWith(prefix) || relative.startsWith(`${kbDir}/`)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private scheduleRefresh(): void {

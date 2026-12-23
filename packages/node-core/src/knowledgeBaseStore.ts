@@ -38,7 +38,27 @@ import type {
 } from '@ccb/core/protocol';
 import { workspaceRelativeFromAbsolute } from './nodeWorkspaceFs';
 
-export const KB_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.nx']);
+export const KB_SKIP_DIRS = new Set([
+  '.git',
+  '.nx',
+  'node_modules',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.turbo',
+  '.parcel-cache',
+  '.cache',
+  'dist',
+  'out',
+  'out-tsc',
+  'build',
+  'coverage',
+  'target',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'vendor',
+]);
 
 const decoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -395,6 +415,17 @@ export function createKnowledgeBaseStore(
     };
   }
 
+  let writeChain: Promise<void> = Promise.resolve();
+
+  function serialize<T>(task: () => Promise<T>): Promise<T> {
+    const run = writeChain.then(task, task);
+    writeChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   return {
     async discover(globs?: readonly string[]): Promise<KnowledgeBaseSummary[]> {
       const effectiveGlobs =
@@ -430,175 +461,206 @@ export function createKnowledgeBaseStore(
       return loadFromManifest(`${cleanDir}/${KB_MANIFEST_FILENAME}`);
     },
 
-    async upsert(
+    upsert(
       input: UpsertKnowledgeBaseInput,
     ): Promise<UpsertKnowledgeBaseResult> {
-      const kbDir = toWorkspaceRelative(input.kbDir);
-      if (kbDir === undefined || kbDir === '' || isGitInternalPath(kbDir)) {
-        throw new Error(
-          `Invalid Knowledge Base directory "${input.kbDir}". Must be a workspace-relative path outside .git.`,
-        );
-      }
-
-      const slug = fileBasename(kbDir) || 'default';
-      const manifestRelPath = `${kbDir}/${KB_MANIFEST_FILENAME}`;
-      const existingBytes = await fs.readBytes(manifestRelPath);
-      const existingManifest =
-        existingBytes !== undefined
-          ? parseKbManifest(decoder.decode(existingBytes), slug).manifest
-          : undefined;
-
-      const requestedName = input.name?.trim();
-      const name =
-        requestedName !== undefined && requestedName !== ''
-          ? requestedName
-          : (existingManifest?.name ?? slug);
-
-      let description: string | undefined;
-      if (input.description !== undefined) {
-        const trimmed = input.description.trim();
-        description = trimmed === '' ? undefined : trimmed;
-      } else {
-        description = existingManifest?.description;
-      }
-
-      let manifestTargetRoot: string | undefined;
-      if (input.targetRoot !== undefined) {
-        const sanitized = toWorkspaceRelative(input.targetRoot);
-        if (sanitized === undefined || isGitInternalPath(sanitized)) {
+      return serialize(async () => {
+        const kbDir = toWorkspaceRelative(input.kbDir);
+        if (kbDir === undefined || kbDir === '' || isGitInternalPath(kbDir)) {
           throw new Error(
-            `Invalid targetRoot "${input.targetRoot}". Must be a workspace-relative path outside .git.`,
-          );
-        }
-        manifestTargetRoot = sanitized;
-      } else if (existingManifest?.targetRoot !== undefined) {
-        manifestTargetRoot = existingManifest.targetRoot;
-      } else if (!isStandardKbDir(kbDir)) {
-        manifestTargetRoot = '';
-      }
-
-      const anchorRoot = inferKbAnchorRoot(kbDir, manifestTargetRoot);
-      const timestamp = now();
-
-      const preparedWrites: {
-        artifactRelPath: string;
-        content: string;
-      }[] = [];
-
-      for (const entry of input.entries ?? []) {
-        const workspaceRelPath = toWorkspaceRelative(entry.workspaceRelPath);
-        if (
-          workspaceRelPath === undefined ||
-          workspaceRelPath === '' ||
-          isGitInternalPath(workspaceRelPath)
-        ) {
-          throw new Error(
-            `Invalid target file path "${entry.workspaceRelPath}". Must be a workspace-relative file outside .git.`,
+            `Invalid Knowledge Base directory "${input.kbDir}". Must be a workspace-relative path outside .git.`,
           );
         }
 
-        const targetPath = toKbTargetPath(anchorRoot, workspaceRelPath);
-        if (targetPath === undefined) {
-          throw new Error(
-            `File "${workspaceRelPath}" is outside Knowledge Base "${kbDir}" anchor root "${anchorRoot === '' ? '.' : anchorRoot}".`,
-          );
+        const slug = fileBasename(kbDir) || 'default';
+        const manifestRelPath = `${kbDir}/${KB_MANIFEST_FILENAME}`;
+        const existingBytes = await fs.readBytes(manifestRelPath);
+        const existingManifest =
+          existingBytes !== undefined
+            ? parseKbManifest(decoder.decode(existingBytes), slug).manifest
+            : undefined;
+
+        const requestedName = input.name?.trim();
+        const name =
+          requestedName !== undefined && requestedName !== ''
+            ? requestedName
+            : (existingManifest?.name ?? slug);
+
+        let description: string | undefined;
+        if (input.description !== undefined) {
+          const trimmed = input.description.trim();
+          description = trimmed === '' ? undefined : trimmed;
+        } else {
+          description = existingManifest?.description;
         }
 
-        const body = entry.description.replace(/\r\n/g, '\n').trim();
-        if (body === '') {
-          throw new Error(
-            `Description for "${workspaceRelPath}" must be non-empty.`,
-          );
+        let manifestTargetRoot: string | undefined;
+        if (input.targetRoot !== undefined) {
+          const sanitized = toWorkspaceRelative(input.targetRoot);
+          if (sanitized === undefined || isGitInternalPath(sanitized)) {
+            throw new Error(
+              `Invalid targetRoot "${input.targetRoot}". Must be a workspace-relative path outside .git.`,
+            );
+          }
+          manifestTargetRoot = sanitized;
+        } else if (existingManifest?.targetRoot !== undefined) {
+          manifestTargetRoot = existingManifest.targetRoot;
+        } else if (!isStandardKbDir(kbDir)) {
+          manifestTargetRoot = '';
         }
 
-        const sourceBytesRaw = await fs.readBytes(workspaceRelPath);
-        if (sourceBytesRaw === undefined && input.allowMissingTarget !== true) {
-          throw new Error(`Target source file not found: ${workspaceRelPath}`);
+        const anchorRoot = inferKbAnchorRoot(kbDir, manifestTargetRoot);
+        const timestamp = now();
+
+        const preparedWrites: {
+          artifactRelPath: string;
+          content: string;
+        }[] = [];
+
+        for (const entry of input.entries ?? []) {
+          const workspaceRelPath = toWorkspaceRelative(entry.workspaceRelPath);
+          if (
+            workspaceRelPath === undefined ||
+            workspaceRelPath === '' ||
+            isGitInternalPath(workspaceRelPath)
+          ) {
+            throw new Error(
+              `Invalid target file path "${entry.workspaceRelPath}". Must be a workspace-relative file outside .git.`,
+            );
+          }
+
+          const targetPath = toKbTargetPath(anchorRoot, workspaceRelPath);
+          if (targetPath === undefined) {
+            throw new Error(
+              `File "${workspaceRelPath}" is outside Knowledge Base "${kbDir}" anchor root "${anchorRoot === '' ? '.' : anchorRoot}".`,
+            );
+          }
+
+          const body = entry.description.replace(/\r\n/g, '\n').trim();
+          if (body === '') {
+            throw new Error(
+              `Description for "${workspaceRelPath}" must be non-empty.`,
+            );
+          }
+
+          const sourceBytesRaw = await fs.readBytes(workspaceRelPath);
+          if (
+            sourceBytesRaw === undefined &&
+            input.allowMissingTarget !== true
+          ) {
+            throw new Error(
+              `Target source file not found: ${workspaceRelPath}`,
+            );
+          }
+
+          const doc: KbEntryDoc = {
+            schemaVersion: KB_SCHEMA_VERSION,
+            targetPath,
+            ...(sourceBytesRaw !== undefined
+              ? {
+                  sourceSha256: computeSourceSha256(sourceBytesRaw),
+                  sourceBytes: sourceBytesRaw.byteLength,
+                }
+              : {}),
+            updatedAt: timestamp,
+            description: body,
+          };
+
+          preparedWrites.push({
+            artifactRelPath: kbEntryFilePath(kbDir, targetPath),
+            content: serializeKbEntry(doc),
+          });
         }
 
-        const doc: KbEntryDoc = {
+        const preparedDeletes: string[] = [];
+        for (const rawDeletePath of input.deletePaths ?? []) {
+          const workspaceRelPath = toWorkspaceRelative(rawDeletePath);
+          if (
+            workspaceRelPath === undefined ||
+            workspaceRelPath === '' ||
+            isGitInternalPath(workspaceRelPath)
+          ) {
+            throw new Error(
+              `Invalid delete path "${rawDeletePath}". Must be a workspace-relative path outside .git.`,
+            );
+          }
+          const targetPath = toKbTargetPath(anchorRoot, workspaceRelPath);
+          if (targetPath === undefined) {
+            throw new Error(
+              `File "${workspaceRelPath}" is outside Knowledge Base "${kbDir}" anchor root "${anchorRoot === '' ? '.' : anchorRoot}".`,
+            );
+          }
+          preparedDeletes.push(kbEntryFilePath(kbDir, targetPath));
+        }
+
+        const manifestDoc: KbManifestDoc = {
           schemaVersion: KB_SCHEMA_VERSION,
-          targetPath,
-          ...(sourceBytesRaw !== undefined
-            ? {
-                sourceSha256: computeSourceSha256(sourceBytesRaw),
-                sourceBytes: sourceBytesRaw.byteLength,
-              }
+          name,
+          ...(description !== undefined ? { description } : {}),
+          ...(manifestTargetRoot !== undefined
+            ? { targetRoot: manifestTargetRoot }
             : {}),
-          updatedAt: timestamp,
-          description: body,
         };
 
-        preparedWrites.push({
-          artifactRelPath: kbEntryFilePath(kbDir, targetPath),
-          content: serializeKbEntry(doc),
-        });
-      }
-
-      const preparedDeletes: string[] = [];
-      for (const rawDeletePath of input.deletePaths ?? []) {
-        const workspaceRelPath = toWorkspaceRelative(rawDeletePath);
-        if (
-          workspaceRelPath === undefined ||
-          workspaceRelPath === '' ||
-          isGitInternalPath(workspaceRelPath)
-        ) {
-          throw new Error(
-            `Invalid delete path "${rawDeletePath}". Must be a workspace-relative path outside .git.`,
-          );
-        }
-        const targetPath = toKbTargetPath(anchorRoot, workspaceRelPath);
-        if (targetPath === undefined) {
-          throw new Error(
-            `File "${workspaceRelPath}" is outside Knowledge Base "${kbDir}" anchor root "${anchorRoot === '' ? '.' : anchorRoot}".`,
-          );
-        }
-        preparedDeletes.push(kbEntryFilePath(kbDir, targetPath));
-      }
-
-      const manifestDoc: KbManifestDoc = {
-        schemaVersion: KB_SCHEMA_VERSION,
-        name,
-        ...(description !== undefined ? { description } : {}),
-        ...(manifestTargetRoot !== undefined
-          ? { targetRoot: manifestTargetRoot }
-          : {}),
-      };
-
-      const writtenArtifacts: string[] = [];
-      await fs.writeText(manifestRelPath, serializeKbManifest(manifestDoc));
-      writtenArtifacts.push(manifestRelPath);
-
-      for (const item of preparedWrites) {
-        await fs.writeText(item.artifactRelPath, item.content);
-        writtenArtifacts.push(item.artifactRelPath);
-      }
-
-      const deletedArtifacts: string[] = [];
-      if (fs.deleteFile !== undefined) {
-        for (const artifactRelPath of preparedDeletes) {
-          await fs.deleteFile(artifactRelPath);
-          deletedArtifacts.push(artifactRelPath);
-        }
-      }
-
-      const knowledgeBase = await loadFromManifest(manifestRelPath);
-      if (knowledgeBase === undefined) {
-        throw new Error(
-          `Failed to reload Knowledge Base manifest at "${manifestRelPath}".`,
+        const deleteSet = new Set(preparedDeletes);
+        const writesToApply = preparedWrites.filter(
+          (item) => !deleteSet.has(item.artifactRelPath),
         );
-      }
 
-      return {
-        kbDir,
-        anchorRoot,
-        manifestRelPath,
-        writtenArtifacts,
-        deletedArtifacts,
-        knowledgeBase,
-      };
+        const writtenArtifacts: string[] = [];
+        await fs.writeText(manifestRelPath, serializeKbManifest(manifestDoc));
+        writtenArtifacts.push(manifestRelPath);
+
+        for (const item of writesToApply) {
+          await fs.writeText(item.artifactRelPath, item.content);
+          writtenArtifacts.push(item.artifactRelPath);
+        }
+
+        const deletedArtifacts: string[] = [];
+        if (fs.deleteFile !== undefined) {
+          for (const artifactRelPath of preparedDeletes) {
+            await fs.deleteFile(artifactRelPath);
+            deletedArtifacts.push(artifactRelPath);
+          }
+        }
+
+        const knowledgeBase = await loadFromManifest(manifestRelPath);
+        if (knowledgeBase === undefined) {
+          throw new Error(
+            `Failed to reload Knowledge Base manifest at "${manifestRelPath}".`,
+          );
+        }
+
+        return {
+          kbDir,
+          anchorRoot,
+          manifestRelPath,
+          writtenArtifacts,
+          deletedArtifacts,
+          knowledgeBase,
+        };
+      });
     },
   };
+}
+
+/** Return true when `kbDir` matches at least one configured Knowledge Base discovery glob. */
+export function matchesKbDiscoveryGlobs(
+  kbDir: string,
+  globs: readonly string[] = DEFAULT_KB_DISCOVERY_GLOBS,
+): boolean {
+  const normalized = toWorkspaceRelative(kbDir);
+  if (
+    normalized === undefined ||
+    normalized === '' ||
+    isGitInternalPath(normalized)
+  ) {
+    return false;
+  }
+  const effectiveGlobs =
+    globs.length > 0 ? globs : [...DEFAULT_KB_DISCOVERY_GLOBS];
+  const matchers = compileDirGlobs(effectiveGlobs);
+  return matchers.some((match) => match(normalized));
 }
 
 function compileDirGlobs(

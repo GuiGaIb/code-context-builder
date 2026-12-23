@@ -15,7 +15,6 @@ import {
 } from '../host/compositeWorkspaceFs';
 import { resolveSnapshotHostFolder } from '../host/unifiedPresetStore';
 import { subscribeCtxYamlChanges } from '../host/ctxYamlWatcher';
-import { subscribeKbChanges } from '../host/kbWatcher';
 import {
   createFolderKnowledgeBaseStore,
   emitKnowledgeBasesChanged,
@@ -107,7 +106,6 @@ class McpController implements vscode.Disposable {
         void this.enqueue(() => this.sync(false));
       }),
       this.watchYamlPresets(),
-      this.watchKnowledgeBases(),
     );
     void this.enqueue(() => this.sync(false));
   }
@@ -122,13 +120,6 @@ class McpController implements vscode.Disposable {
         workspaceFolderKey(folder.uri),
       )?.presetStore.invalidate();
       getBuilderSession(MULTI_ROOT_SESSION_KEY)?.presetStore.invalidate();
-    });
-  }
-
-  private watchKnowledgeBases(): vscode.Disposable {
-    return subscribeKbChanges(() => {
-      emitKnowledgeBasesChanged();
-      ContextBuilderPanel.knowledgeBasesChanged();
     });
   }
 

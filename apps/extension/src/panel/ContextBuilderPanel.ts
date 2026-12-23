@@ -10,6 +10,7 @@ import {
   onDidChangeKnowledgeBases,
 } from '../host/vscodeKbWorkspaceFs';
 import { kbSlug } from '@ccb/core/knowledgeBase';
+import { matchesKbDiscoveryGlobs } from '@ccb/node-core/knowledgeBaseStore';
 import {
   formatByteSize,
   formatTokenEstimate,
@@ -520,6 +521,7 @@ export class ContextBuilderPanel {
   private cacheStamp = 0;
   private readonly pathStamp = new Map<string, number>();
   private flushTimer: ReturnType<typeof setTimeout> | undefined;
+  private kbDebounceTimer: ReturnType<typeof setTimeout> | undefined;
   /** Ranges waiting until the webview has applied `INIT_STATE`. */
   private editorRanges: { workspaceRelPath: string; rangeSpecs: string[] }[] =
     [];
@@ -616,8 +618,8 @@ export class ContextBuilderPanel {
       onMcpActiveChanged((active) => {
         this.post({ type: 'MCP_STATUS', active });
       }),
-      subscribeKbChanges(() => {
-        void this.publishKnowledgeBases();
+      subscribeKbChanges((uri) => {
+        this.scheduleKbRefreshIfRelevant(uri);
       }),
       onDidChangeKnowledgeBases(() => {
         void this.publishKnowledgeBases();
@@ -854,6 +856,7 @@ export class ContextBuilderPanel {
     this.customRoot = this.session.snapshot.customRoot;
     await this.rescan();
     await this.refreshPresets(false);
+    await this.loadKnowledgeBases();
     if (this.webviewReady) {
       this.postInit();
     }
@@ -1027,6 +1030,10 @@ export class ContextBuilderPanel {
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
       this.flushTimer = undefined;
+    }
+    if (this.kbDebounceTimer !== undefined) {
+      clearTimeout(this.kbDebounceTimer);
+      this.kbDebounceTimer = undefined;
     }
     for (const subscription of this.subscriptions) {
       subscription.dispose();
@@ -2764,9 +2771,62 @@ export class ContextBuilderPanel {
     );
   }
 
+  private scheduleKbRefreshIfRelevant(uri: vscode.Uri | undefined): void {
+    if (this.disposed) {
+      return;
+    }
+    if (uri !== undefined) {
+      if (!this.kbSupported()) {
+        return;
+      }
+      const relative = workspacePathFromUri(this.folder, uri);
+      if (
+        relative !== undefined &&
+        relative !== '' &&
+        !relative.endsWith('.kb.md') &&
+        !relative.endsWith('manifest.kb.yaml') &&
+        !this.isTrackedKbPathOrAncestor(relative)
+      ) {
+        return;
+      }
+    }
+    if (this.kbDebounceTimer !== undefined) {
+      clearTimeout(this.kbDebounceTimer);
+    }
+    this.kbDebounceTimer = setTimeout(() => {
+      this.kbDebounceTimer = undefined;
+      void this.publishKnowledgeBases();
+    }, 180);
+  }
+
+  private isTrackedKbPathOrAncestor(relative: string): boolean {
+    const prefix = `${relative}/`;
+    for (const kb of this.knowledgeBases) {
+      if (
+        kb.kbDir === relative ||
+        kb.kbDir.startsWith(prefix) ||
+        relative.startsWith(`${kb.kbDir}/`)
+      ) {
+        return true;
+      }
+      for (const entry of kb.entries) {
+        if (
+          entry.workspaceRelPath === relative ||
+          entry.workspaceRelPath.startsWith(prefix)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private async publishKnowledgeBases(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
     await this.loadKnowledgeBases();
-    if (!this.webviewReady) {
+    if (this.disposed || !this.webviewReady) {
       return;
     }
     this.post({
@@ -2851,9 +2911,16 @@ export class ContextBuilderPanel {
       await this.publishKnowledgeBases();
       emitKnowledgeBasesChanged();
       const writtenCount = payload.entries.length;
+      const matchesGlobs = matchesKbDiscoveryGlobs(
+        result.kbDir,
+        this.config.knowledgeBases.globs,
+      );
+      const discoveryHint = matchesGlobs
+        ? ''
+        : ` Note: "${result.kbDir}" is outside codeContextBuilder.knowledgeBases.globs; add it to your KB globs to discover it automatically.`;
       this.post({
         type: 'TOAST_INFO',
-        message: `Saved ${writtenCount} description(s) to Knowledge Base "${result.knowledgeBase.name}" (${result.kbDir}).`,
+        message: `Saved ${writtenCount} description(s) to Knowledge Base "${result.knowledgeBase.name}" (${result.kbDir}).${discoveryHint}`,
       });
     } catch (error) {
       this.post({

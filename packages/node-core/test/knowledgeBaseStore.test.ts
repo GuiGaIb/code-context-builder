@@ -14,6 +14,7 @@ import {
   computeSourceSha256,
   createKnowledgeBaseStore,
   createNodeKbWorkspaceFs,
+  matchesKbDiscoveryGlobs,
 } from '../src/knowledgeBaseStore';
 
 const tempDirs: string[] = [];
@@ -283,5 +284,73 @@ describe('knowledgeBaseStore', () => {
     const all = await store.discover();
     const bad = all.find((kb) => kb.kbDir === '.ccb/kb/bad');
     expect(bad?.malformed).toBe(true);
+  });
+
+  it('skips heavy build/virtualenv directories during root-level discovery', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(
+      root,
+      '.ccb/kb/real/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Real\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      '.venv/.ccb/kb/ignored/manifest.kb.yaml',
+      'schemaVersion: 1\nname: IgnoredVenv\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      'target/.ccb/kb/ignored/manifest.kb.yaml',
+      'schemaVersion: 1\nname: IgnoredTarget\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      'vendor/.ccb/kb/ignored/manifest.kb.yaml',
+      'schemaVersion: 1\nname: IgnoredVendor\n',
+    );
+
+    const store = createKnowledgeBaseStore(createNodeKbWorkspaceFs(root));
+    const discovered = await store.discover();
+    expect(discovered.map((kb) => kb.kbDir)).toEqual(['.ccb/kb/real']);
+  });
+
+  it('serializes concurrent upserts and skips writing paths that are also deleted', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(root, 'src/a.ts', 'export const a = 1;\n');
+    await writeWorkspaceFile(root, 'src/b.ts', 'export const b = 2;\n');
+
+    const store = createKnowledgeBaseStore(createNodeKbWorkspaceFs(root));
+    const [first, second] = await Promise.all([
+      store.upsert({
+        kbDir: '.ccb/kb/serial',
+        name: 'Serial',
+        entries: [{ workspaceRelPath: 'src/a.ts', description: 'Entry A' }],
+      }),
+      store.upsert({
+        kbDir: '.ccb/kb/serial',
+        entries: [
+          { workspaceRelPath: 'src/b.ts', description: 'Entry B' },
+          { workspaceRelPath: 'src/a.ts', description: 'Will be deleted' },
+        ],
+        deletePaths: ['src/a.ts'],
+      }),
+    ]);
+
+    expect(first.knowledgeBase.name).toBe('Serial');
+    expect(second.writtenArtifacts).toEqual([
+      '.ccb/kb/serial/manifest.kb.yaml',
+      '.ccb/kb/serial/src/b.ts.kb.md',
+    ]);
+    expect(second.deletedArtifacts).toEqual(['.ccb/kb/serial/src/a.ts.kb.md']);
+    expect(
+      second.knowledgeBase.entries.map((entry) => entry.workspaceRelPath),
+    ).toEqual(['src/b.ts']);
+  });
+
+  it('checks whether a kbDir matches configured discovery globs', () => {
+    expect(matchesKbDiscoveryGlobs('.ccb/kb/auth')).toBe(true);
+    expect(matchesKbDiscoveryGlobs('packages/api/.ccb/kb/auth')).toBe(true);
+    expect(matchesKbDiscoveryGlobs('docs/kb/auth')).toBe(false);
+    expect(matchesKbDiscoveryGlobs('docs/kb/auth', ['docs/kb/*'])).toBe(true);
   });
 });
