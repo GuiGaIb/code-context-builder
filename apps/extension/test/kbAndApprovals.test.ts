@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '@ccb/core/config';
 import type { KbEntrySummary, SessionSyncFile } from '@ccb/core/protocol';
 import {
+  isSensitiveSessionFile,
   modeSwitchConfirmMessage,
   planKbOverlay,
   selectKbEntriesForApply,
@@ -199,5 +200,37 @@ describe('B4: applying a Knowledge Base', () => {
         description: 'Sensitive environment file omitted.',
       },
     );
+  });
+
+  it('honors session sensitive opt-outs when overlaying Knowledge Base summaries', () => {
+    const optedOut: SessionSyncFile = {
+      workspaceRelPath: '.env.example',
+      mode: 'full',
+      sensitive: false,
+      sizeWarningAck: false,
+      gitignoreAck: false,
+    };
+    expect(
+      isSensitiveSessionFile(optedOut, DEFAULT_CONFIG.sensitiveFiles),
+    ).toBe(false);
+
+    const plan = planKbOverlay(
+      [optedOut],
+      [
+        {
+          targetPath: '.env.example',
+          workspaceRelPath: '.env.example',
+          artifactRelPath: '.ccb/kb/default/.env.example.kb.md',
+          description: 'Documented environment template.',
+          status: 'fresh',
+        },
+      ],
+      DEFAULT_CONFIG.sensitiveFiles,
+    );
+    expect(plan.matchedCount).toBe(1);
+    expect(plan.files[0]).toMatchObject({
+      mode: 'description',
+      description: 'Documented environment template.',
+    });
   });
 });

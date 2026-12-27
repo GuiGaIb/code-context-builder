@@ -4,6 +4,8 @@ import { DEFAULT_KB_DISCOVERY_GLOBS } from '@ccb/core/config';
 import {
   KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
+  compileKbDirGlobs,
+  walkRootsForKbGlobs,
 } from '@ccb/core/knowledgeBase';
 import {
   comparePathSegments,
@@ -138,11 +140,11 @@ export function createVscodeKbWorkspaceFs(
     async listManifestPaths(
       globs: readonly string[],
     ): Promise<readonly string[]> {
-      const matchers = compileDirGlobs(globs);
+      const matchers = compileKbDirGlobs(globs);
       if (matchers.length === 0) {
         return [];
       }
-      const startRoots = walkRootsForGlobs(globs);
+      const startRoots = walkRootsForKbGlobs(globs);
       const found = new Set<string>();
       const visitedDirs = new Set<string>();
 
@@ -336,99 +338,6 @@ export function kbDirFromManifestUri(
     ? relative.slice(0, -suffix.length)
     : undefined;
   return kbDir === undefined || kbDir === '' ? undefined : kbDir;
-}
-
-function compileDirGlobs(
-  globs: readonly string[],
-): ((relDir: string) => boolean)[] {
-  const matchers: ((relDir: string) => boolean)[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const regex = globToRegExp(normalized);
-    matchers.push((relDir) => regex.test(relDir));
-  }
-  return matchers;
-}
-
-function walkRootsForGlobs(globs: readonly string[]): string[] {
-  const prefixes: string[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const segments = normalized.split('/');
-    const literal: string[] = [];
-    for (const seg of segments) {
-      if (seg.includes('*') || seg.includes('?')) {
-        break;
-      }
-      literal.push(seg);
-    }
-    prefixes.push(literal.join('/'));
-  }
-  if (prefixes.length === 0 || prefixes.includes('')) {
-    return [''];
-  }
-  const sorted = [...new Set(prefixes)].sort(comparePathSegments);
-  const minimal: string[] = [];
-  for (const prefix of sorted) {
-    if (
-      minimal.some(
-        (parent) => prefix === parent || prefix.startsWith(`${parent}/`),
-      )
-    ) {
-      continue;
-    }
-    minimal.push(prefix);
-  }
-  return minimal;
-}
-
-function globToRegExp(pattern: string): RegExp {
-  let out = '^';
-  let i = 0;
-  while (i < pattern.length) {
-    if (pattern.startsWith('**/', i)) {
-      out += '(?:.+/)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
-      out += '(?:/.*)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('**', i)) {
-      out += '.*';
-      i += 2;
-      continue;
-    }
-    const ch = pattern[i] ?? '';
-    if (ch === '*') {
-      out += '[^/]*';
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-    i += 1;
-  }
-  out += '$';
-  return new RegExp(out);
 }
 
 function safeRelPath(workspaceRelPath: string): string {

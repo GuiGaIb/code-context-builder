@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, limitsFromConfig } from '@ccb/core/config';
-import { matchSensitiveFile } from '@ccb/core/globResolver';
 import { normalizePartMaxKB } from '@ccb/core/guards';
+import { isKbTargetSensitive } from '@ccb/core/knowledgeBase';
 import { reconcilePartFilePaths } from '@ccb/core/partPaths';
 import { BYTES_PER_KB, normalizeTrimmedText } from '@ccb/core/fileInspector';
 import { applyWorkspaceTreePatch } from '@ccb/core/workspaceTreePatch';
@@ -2026,8 +2026,7 @@ function applyKbDescriptions(
     const existingDraft = draftByPath.get(path);
     if (existingDraft !== undefined) {
       if (
-        existingDraft.sensitive ||
-        matchSensitiveFile(path, state.config.sensitiveFiles) !== undefined
+        isKbTargetSensitive(existingDraft, path, state.config.sensitiveFiles)
       ) {
         continue;
       }
@@ -2042,8 +2041,11 @@ function applyKbDescriptions(
       node === undefined ||
       node.kind !== 'file' ||
       !isInsideCustomRoot(node.workspaceRelPath, state.customRoot) ||
-      matchSensitiveFile(node.workspaceRelPath, state.config.sensitiveFiles) !==
-        undefined
+      isKbTargetSensitive(
+        undefined,
+        node.workspaceRelPath,
+        state.config.sensitiveFiles,
+      )
     ) {
       continue;
     }

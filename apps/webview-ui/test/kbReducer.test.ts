@@ -280,4 +280,102 @@ describe('Knowledge Base reducer', () => {
       'Sensitive file omitted.',
     );
   });
+
+  it('applies opted-out sensitive drafts and skips protected or unselected sensitive files', () => {
+    const sensitiveTree: WorkspaceTreeNode = {
+      name: '',
+      workspaceRelPath: '',
+      kind: 'directory',
+      ignored: false,
+      children: [
+        {
+          name: '.env.example',
+          workspaceRelPath: '.env.example',
+          kind: 'file',
+          ignored: false,
+        },
+        {
+          name: '.env.production',
+          workspaceRelPath: '.env.production',
+          kind: 'file',
+          ignored: false,
+        },
+        {
+          name: 'src',
+          workspaceRelPath: 'src',
+          kind: 'directory',
+          ignored: false,
+          children: [
+            {
+              name: 'app.ts',
+              workspaceRelPath: 'src/app.ts',
+              kind: 'file',
+              ignored: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    let state = host(initialState, {
+      type: 'INIT_STATE',
+      config: DEFAULT_CONFIG,
+      workspaceTree: sensitiveTree,
+      initialSelectedPaths: [],
+      customRoot: '',
+      presets: [],
+      kbSupported: true,
+      knowledgeBases,
+    });
+
+    state = reducer(state, { type: 'toggle-file', path: '.env.example' });
+    state = reducer(state, { type: 'toggle-file', path: 'src/app.ts' });
+    state = host(state, {
+      type: 'FILE_DATA_RESULT',
+      payload: [
+        facts('.env.example', {
+          sensitiveMessage: 'Sensitive environment configuration omitted.',
+        }),
+        facts('src/app.ts', {
+          sensitiveMessage: 'Sensitive file omitted.',
+        }),
+      ],
+    });
+    state = reducer(state, {
+      type: 'set-sensitive',
+      path: '.env.example',
+      sensitive: false,
+    });
+    expect(draft(state, '.env.example')?.sensitive).toBe(false);
+    expect(draft(state, '.env.example')?.sensitiveManual).toBe(true);
+    expect(draft(state, 'src/app.ts')?.sensitive).toBe(true);
+
+    state = reducer(state, {
+      type: 'APPLY_KB_DESCRIPTIONS',
+      entries: [
+        {
+          workspaceRelPath: '.env.example',
+          description: 'Documented environment template.',
+        },
+        {
+          workspaceRelPath: 'src/app.ts',
+          description: 'Should stay protected.',
+        },
+        {
+          workspaceRelPath: '.env.production',
+          description: 'Must not add unselected secrets.',
+        },
+      ],
+      addUnselected: true,
+    });
+
+    expect(draft(state, '.env.example')?.mode).toBe('description');
+    expect(draft(state, '.env.example')?.description).toBe(
+      'Documented environment template.',
+    );
+    expect(draft(state, 'src/app.ts')?.description).toBe(
+      'Sensitive file omitted.',
+    );
+    expect(draft(state, '.env.production')).toBeUndefined();
+  });
 });

@@ -492,4 +492,178 @@ describe('knowledgeBaseStore', () => {
     expect(kb?.entries[0]?.artifactRelPath).toBe('.ccb/kb/dup/src/a.ts.kb.md');
     expect(kb?.entries[0]?.description).toBe('Canonical A');
   });
+
+  it('coalesces concurrent discover() calls after invalidation and hashes the target once', async () => {
+    const root = await makeTempWorkspace();
+    const initialContent = 'export const flag = 1;\n';
+    await writeWorkspaceFile(root, 'src/auth.ts', initialContent);
+
+    const baseFs = createNodeKbWorkspaceFs(root);
+    const readCounts = new Map<string, number>();
+    const countingFs: KbWorkspaceFs = {
+      listManifestPaths: (globs) => baseFs.listManifestPaths(globs),
+      listEntryPaths: (dir) => baseFs.listEntryPaths(dir),
+      stat: (relPath) => baseFs.stat?.(relPath) ?? Promise.resolve(undefined),
+      async readBytes(relPath) {
+        readCounts.set(relPath, (readCounts.get(relPath) ?? 0) + 1);
+        return baseFs.readBytes(relPath);
+      },
+      writeText: (relPath, content) => baseFs.writeText(relPath, content),
+      deleteFile: baseFs.deleteFile,
+    };
+
+    const store = createKnowledgeBaseStore(countingFs);
+    await store.upsert({
+      kbDir: '.ccb/kb/auth',
+      name: 'Auth',
+      entries: [
+        {
+          workspaceRelPath: 'src/auth.ts',
+          description: 'Verifies caller sessions.',
+        },
+      ],
+    });
+    const warmed = await store.discover();
+    expect(warmed[0]?.entries[0]?.status).toBe('fresh');
+
+    const updatedContent = 'export const flag = 2;\n';
+    expect(Buffer.byteLength(updatedContent, 'utf8')).toBe(
+      Buffer.byteLength(initialContent, 'utf8'),
+    );
+    await writeWorkspaceFile(root, 'src/auth.ts', updatedContent);
+    store.invalidate('src/auth.ts');
+    readCounts.clear();
+
+    const [first, second] = await Promise.all([
+      store.discover(),
+      store.discover(),
+    ]);
+    expect(
+      first
+        .find((kb) => kb.kbDir === '.ccb/kb/auth')
+        ?.entries.find((entry) => entry.workspaceRelPath === 'src/auth.ts')
+        ?.status,
+    ).toBe('stale');
+    expect(
+      second
+        .find((kb) => kb.kbDir === '.ccb/kb/auth')
+        ?.entries.find((entry) => entry.workspaceRelPath === 'src/auth.ts')
+        ?.status,
+    ).toBe('stale');
+    expect(readCounts.get('src/auth.ts')).toBe(1);
+  });
+
+  it('re-evaluates a Knowledge Base when invalidate() arrives mid-flight', async () => {
+    const root = await makeTempWorkspace();
+    const initialContent = 'export const flag = 1;\n';
+    await writeWorkspaceFile(root, 'src/auth.ts', initialContent);
+
+    const baseFs = createNodeKbWorkspaceFs(root);
+    let releaseRead: (() => void) | undefined;
+    const firstReadGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let delayReads = false;
+    let gatedReads = 0;
+    const delayedFs: KbWorkspaceFs = {
+      listManifestPaths: (globs) => baseFs.listManifestPaths(globs),
+      listEntryPaths: (dir) => baseFs.listEntryPaths(dir),
+      stat: (relPath) => baseFs.stat?.(relPath) ?? Promise.resolve(undefined),
+      async readBytes(relPath) {
+        const bytes = await baseFs.readBytes(relPath);
+        if (delayReads && relPath === 'src/auth.ts') {
+          gatedReads += 1;
+          if (gatedReads === 1) {
+            await firstReadGate;
+          }
+        }
+        return bytes;
+      },
+      writeText: (relPath, content) => baseFs.writeText(relPath, content),
+      deleteFile: baseFs.deleteFile,
+    };
+
+    const store = createKnowledgeBaseStore(delayedFs);
+    await store.upsert({
+      kbDir: '.ccb/kb/auth',
+      name: 'Auth',
+      entries: [
+        {
+          workspaceRelPath: 'src/auth.ts',
+          description: 'Verifies caller sessions.',
+        },
+      ],
+    });
+    await store.discover();
+
+    const staleContent = 'export const flag = 2;\n';
+    await writeWorkspaceFile(root, 'src/auth.ts', staleContent);
+    store.invalidate('src/auth.ts');
+    delayReads = true;
+
+    const discoverPromise = store.discover();
+    await viWaitFor(() => gatedReads === 1);
+    await writeWorkspaceFile(root, 'src/auth.ts', initialContent);
+    store.invalidate('src/auth.ts');
+    releaseRead?.();
+
+    const discovered = await discoverPromise;
+    expect(
+      discovered
+        .find((kb) => kb.kbDir === '.ccb/kb/auth')
+        ?.entries.find((entry) => entry.workspaceRelPath === 'src/auth.ts')
+        ?.status,
+    ).toBe('fresh');
+    expect(gatedReads).toBeGreaterThanOrEqual(2);
+  });
+
+  it('never reads or hashes a sensitive target that already has a .kb.md artifact', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(root, '.env.production', 'SECRET=1\n');
+    await writeWorkspaceFile(
+      root,
+      '.ccb/kb/secrets/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Secrets\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      '.ccb/kb/secrets/.env.production.kb.md',
+      '---\nschemaVersion: 1\ntargetPath: .env.production\n---\n\nMust not hash.\n',
+    );
+
+    const baseFs = createNodeKbWorkspaceFs(root);
+    const readPaths: string[] = [];
+    const countingFs: KbWorkspaceFs = {
+      listManifestPaths: (globs) => baseFs.listManifestPaths(globs),
+      listEntryPaths: (dir) => baseFs.listEntryPaths(dir),
+      stat: (relPath) => baseFs.stat?.(relPath) ?? Promise.resolve(undefined),
+      async readBytes(relPath) {
+        readPaths.push(relPath);
+        return baseFs.readBytes(relPath);
+      },
+      writeText: (relPath, content) => baseFs.writeText(relPath, content),
+      deleteFile: baseFs.deleteFile,
+    };
+
+    const store = createKnowledgeBaseStore(countingFs);
+    const discovered = await store.discover();
+    const entry = discovered[0]?.entries.find(
+      (item) => item.workspaceRelPath === '.env.production',
+    );
+    expect(entry?.status).toBe('stale');
+    expect(readPaths).not.toContain('.env.production');
+  });
 });
+
+async function viWaitFor(
+  predicate: () => boolean,
+  timeoutMs = 1000,
+): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) {
+      throw new Error('Timed out waiting for condition');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}

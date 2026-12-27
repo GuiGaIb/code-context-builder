@@ -2386,6 +2386,56 @@ describe('knowledge bases MCP tools & prompt', () => {
     expect(blockedCurate.isError).toBe(true);
     expect(harness.access.reads).toHaveLength(0);
   });
+
+  it('warns when upsert_knowledge_base writes outside knowledgeBases.globs', async () => {
+    const files = {
+      'src/auth.ts': 'export function verify() { return true; }\n',
+    };
+    const root = await makeDiskWorkspace(files);
+    const harness = await openFolder('demo', files, {
+      config: {
+        mcp: {
+          ...DEFAULT_CONFIG.mcp,
+          allowPresetMutation: true,
+          presetMutationPolicy: 'always',
+        },
+      },
+    });
+    use(harness, 'demo');
+    state.kbStores.set(
+      'demo',
+      createKnowledgeBaseStore(createNodeKbWorkspaceFs(root), {
+        now: () => '2026-12-23T12:00:00.000Z',
+      }),
+    );
+
+    const custom = await callTool('upsert_knowledge_base', {
+      kbDir: 'docs/custom-kb/auth',
+      name: 'Custom Auth',
+      entries: [
+        { path: 'src/auth.ts', description: '- **Role:** Session guard.' },
+      ],
+    });
+    expect(custom.isError).toBe(false);
+    const customPayload = custom.json as { kbDir: string; warning?: string };
+    expect(customPayload.kbDir).toBe('docs/custom-kb/auth');
+    expect(customPayload.warning).toContain('knowledgeBases.globs');
+
+    const standard = await callTool('upsert_knowledge_base', {
+      kbDir: '.ccb/kb/auth',
+      name: 'Auth',
+      entries: [
+        { path: 'src/auth.ts', description: '- **Role:** Session guard.' },
+      ],
+    });
+    expect(standard.isError).toBe(false);
+    const standardPayload = standard.json as {
+      kbDir: string;
+      warning?: string;
+    };
+    expect(standardPayload.kbDir).toBe('.ccb/kb/auth');
+    expect(standardPayload.warning).toBeUndefined();
+  });
 });
 
 async function openFolder(

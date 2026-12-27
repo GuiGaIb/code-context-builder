@@ -14,7 +14,11 @@ import {
 import { formatTokenEstimate } from '@ccb/core/format';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
 import { normalizePartMaxKB } from '@ccb/core/guards';
-import { KB_MULTI_ROOT_MESSAGE, kbSlug } from '@ccb/core/knowledgeBase';
+import {
+  KB_MULTI_ROOT_MESSAGE,
+  kbSlug,
+  matchesKbDiscoveryGlobs,
+} from '@ccb/core/knowledgeBase';
 import { presetSlug } from '@ccb/core/yamlPreset';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
@@ -2813,6 +2817,14 @@ async function upsertKnowledgeBaseTool(
     }
   }
 
+  const matchesGlobs = matchesKbDiscoveryGlobs(
+    result.kbDir,
+    session.config.knowledgeBases.globs,
+  );
+  const warning = matchesGlobs
+    ? undefined
+    : `Knowledge Base directory "${result.kbDir}" is outside codeContextBuilder.knowledgeBases.globs, so list_knowledge_bases will not auto-discover it unless kbDir is passed explicitly or globs are updated.`;
+
   return toolJson({
     kbDir: result.kbDir,
     anchorRoot: result.anchorRoot,
@@ -2822,6 +2834,7 @@ async function upsertKnowledgeBaseTool(
     entryCount: result.knowledgeBase.entryCount,
     staleCount: result.knowledgeBase.staleCount,
     missingCount: result.knowledgeBase.missingCount,
+    ...(warning !== undefined ? { warning } : {}),
   });
 }
 

@@ -1,20 +1,26 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_CONFIG } from '../src/config';
 import {
   DEFAULT_KB_DIRECTORY,
   DEFAULT_KB_GLOBS,
   KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
   KB_SCHEMA_VERSION,
+  compileKbDirGlobs,
   inferKbAnchorRoot,
+  isKbTargetSensitive,
   isStandardKbDir,
   kbEntryFilePath,
   kbSlug,
+  matchesKbDiscoveryGlobs,
   parseKbEntry,
   parseKbManifest,
+  resolveKbDirForArtifactPath,
   resolveKbWorkspacePath,
   serializeKbEntry,
   serializeKbManifest,
   toKbTargetPath,
+  walkRootsForKbGlobs,
 } from '../src/knowledgeBase';
 
 const SAMPLE_SHA256 =
@@ -266,5 +272,88 @@ describe('.kb.md frontmatter parsing & serialization', () => {
       targetPath: 'src/a.ts',
       description: 'Valid body.',
     });
+  });
+});
+
+describe('KB discovery globs', () => {
+  it('compiles default and custom directory globs', () => {
+    const defaults = compileKbDirGlobs(DEFAULT_KB_GLOBS);
+    expect(defaults.some((match) => match('.ccb/kb/auth'))).toBe(true);
+    expect(defaults.some((match) => match('packages/api/.ccb/kb/auth'))).toBe(
+      true,
+    );
+    expect(defaults.some((match) => match('docs/kb/auth'))).toBe(false);
+
+    const custom = compileKbDirGlobs(['docs/kb/*', 'packages/*/kb']);
+    expect(custom.some((match) => match('docs/kb/auth'))).toBe(true);
+    expect(custom.some((match) => match('packages/core/kb'))).toBe(true);
+    expect(custom.some((match) => match('.ccb/kb/auth'))).toBe(false);
+  });
+
+  it('computes walk roots and matches discovery globs', () => {
+    expect(walkRootsForKbGlobs(DEFAULT_KB_GLOBS)).toEqual(['']);
+    expect(walkRootsForKbGlobs(['docs/kb/*', 'packages/*/kb'])).toEqual([
+      'docs/kb',
+      'packages',
+    ]);
+    expect(matchesKbDiscoveryGlobs('.ccb/kb/auth')).toBe(true);
+    expect(matchesKbDiscoveryGlobs('packages/api/.ccb/kb/auth')).toBe(true);
+    expect(matchesKbDiscoveryGlobs('docs/kb/auth')).toBe(false);
+    expect(matchesKbDiscoveryGlobs('docs/kb/auth', ['docs/kb/*'])).toBe(true);
+    expect(matchesKbDiscoveryGlobs('.ccb/kb/auth', [])).toBe(true);
+  });
+
+  it('resolves artifact paths to the longest matching discovered kbDir', () => {
+    expect(
+      resolveKbDirForArtifactPath('docs/kb/auth/src/service.ts.kb.md', [
+        'docs/kb/auth',
+        'docs/kb',
+      ]),
+    ).toBe('docs/kb/auth');
+    expect(
+      resolveKbDirForArtifactPath('docs/kb/auth/src/kb/helper.ts.kb.md', [
+        'docs/kb/auth',
+      ]),
+    ).toBe('docs/kb/auth');
+    expect(
+      resolveKbDirForArtifactPath('.ccb/kb/default/src/app.ts.kb.md', [
+        '.ccb/kb/default',
+      ]),
+    ).toBe('.ccb/kb/default');
+    expect(
+      resolveKbDirForArtifactPath('docs/kb/auth/src/service.ts', [
+        'docs/kb/auth',
+      ]),
+    ).toBeUndefined();
+  });
+});
+
+describe('isKbTargetSensitive', () => {
+  const sensitiveFiles = DEFAULT_CONFIG.sensitiveFiles;
+
+  it('evaluates sensitiveFiles globs when the file is not in Active Context', () => {
+    expect(isKbTargetSensitive(undefined, '.env.example', sensitiveFiles)).toBe(
+      true,
+    );
+    expect(
+      isKbTargetSensitive(undefined, 'src/config.ts', sensitiveFiles),
+    ).toBe(false);
+  });
+
+  it('honors draft.sensitive, including manual opt-outs and manual marks', () => {
+    expect(
+      isKbTargetSensitive(
+        { sensitive: false, sensitiveManual: true },
+        '.env.example',
+        sensitiveFiles,
+      ),
+    ).toBe(false);
+    expect(
+      isKbTargetSensitive(
+        { sensitive: true, sensitiveManual: true },
+        'src/config.ts',
+        sensitiveFiles,
+      ),
+    ).toBe(true);
   });
 });

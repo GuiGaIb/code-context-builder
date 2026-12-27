@@ -1081,6 +1081,7 @@ export function App() {
             documentTitle={state.documentTitle}
             documentPreamble={state.documentPreamble}
             defaultDocumentTitle={state.config.documentTitle}
+            sensitiveFiles={state.config.sensitiveFiles}
             onClose={() => setKbModal(undefined)}
             onApply={(entries, addUnselected) => {
               dispatch({
