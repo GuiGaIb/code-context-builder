@@ -1055,7 +1055,10 @@ export function App() {
           onSelectWorkspaceScope={api.setWorkspaceScope}
           kbSupported={state.kbSupported}
           knowledgeBases={state.knowledgeBases}
-          canSaveKbDescriptions={hasSavableKbDescriptions(drafts)}
+          canSaveKbDescriptions={hasSavableKbDescriptions(
+            drafts,
+            state.config.sensitiveFiles,
+          )}
           onApplyKbSummaries={(kbDir) => {
             api.requestKnowledgeBases();
             setKbModal({

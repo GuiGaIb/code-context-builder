@@ -49,14 +49,17 @@ import {
 import { expandSelection, findWorkspaceNode } from '@ccb/core/selection';
 import {
   findReverseImporters,
+  invalidateRelatedFilesCache,
   MAX_INDEXED_FILE_BYTES,
   type ReverseImportSource,
 } from '@ccb/core/reverseImportIndex';
 import {
   aliasRulesForSource,
+  clearWorkspaceAliasCache,
   readBoundedUtf8Text,
 } from '@ccb/core/tsconfigAliases';
 import { isInsideCustomRoot } from '@ccb/core/visibleTree';
+import type { WorkspaceNode } from '@ccb/core/workspaceScanner';
 import type { BuilderSession } from '../BuilderSession';
 import { MCP_HTTP_SERVER_VERSION } from './ideRegistration';
 import type {
@@ -1114,6 +1117,30 @@ async function generateContextBundle(
   return toolBundle(result.markdown, result);
 }
 
+let headlessRelatedCacheSeq = 0;
+const headlessRelatedCaches = new WeakMap<
+  BuilderSession,
+  { cacheKey: string; tree: WorkspaceNode }
+>();
+
+function headlessRelatedCacheKey(
+  session: BuilderSession,
+  workspaceName: string,
+): string {
+  const existing = headlessRelatedCaches.get(session);
+  if (existing !== undefined) {
+    if (session.tree !== existing.tree) {
+      clearWorkspaceAliasCache(existing.cacheKey);
+      invalidateRelatedFilesCache(existing.cacheKey);
+      existing.tree = session.tree;
+    }
+    return existing.cacheKey;
+  }
+  const cacheKey = `headless:${++headlessRelatedCacheSeq}:${workspaceName}`;
+  headlessRelatedCaches.set(session, { cacheKey, tree: session.tree });
+  return cacheKey;
+}
+
 async function findRelatedFilesTool(
   host: McpToolHost,
   args: { workspaceFolder?: string; path: string; customRoot?: string },
@@ -1171,7 +1198,7 @@ async function findRelatedFilesTool(
     } catch {
       text = '';
     }
-    const cacheKey = `headless:${resolved.workspace.name}`;
+    const cacheKey = headlessRelatedCacheKey(session, resolved.workspace.name);
     const aliasRules = await aliasRulesForSource(
       cacheKey,
       session.tree,

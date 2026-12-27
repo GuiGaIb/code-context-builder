@@ -2124,6 +2124,102 @@ describe('split presets and crystallize_context_snapshot', () => {
       harness.access.reads.filter((read) => read.path === 'src/secret.ts'),
     ).toEqual([]);
   });
+
+  it('does not reuse headless related-file caches across demo sessions or after setTree', async () => {
+    const first = await openFolder('demo', {
+      'tsconfig.json': `{
+        "compilerOptions": {
+          "baseUrl": ".",
+          "paths": { "@/*": ["src/*"] }
+        }
+      }`,
+      'src/app.ts': "import { helper } from '@/helper';\n",
+      'src/helper.ts': 'export const helper = 1;\n',
+      'lib/helper.ts': 'export const helper = 2;\n',
+    });
+    use(first);
+
+    const firstFromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(firstFromApp.isError).toBe(false);
+    expect(firstFromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+    const firstCallers = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(firstCallers.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+      ],
+    });
+
+    const secondFiles: Record<string, string> = {
+      'tsconfig.json': `{
+        "compilerOptions": {
+          "baseUrl": ".",
+          "paths": { "@/*": ["lib/*"] }
+        }
+      }`,
+      'src/app.ts': "import { helper } from '@/helper';\n",
+      'src/helper.ts': 'export const helper = 1;\n',
+      'lib/helper.ts': 'export const helper = 2;\n',
+    };
+    const second = await openFolder('demo', secondFiles);
+    use(second);
+
+    const secondFromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(secondFromApp.isError).toBe(false);
+    expect(secondFromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'lib/helper.ts', relationship: 'imports' },
+      ],
+    });
+    const secondCallers = await callTool('find_related_files', {
+      path: 'lib/helper.ts',
+    });
+    expect(secondCallers.json).toEqual({
+      sourcePath: 'lib/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+      ],
+    });
+    const staleSrcCallers = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(staleSrcCallers.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [],
+    });
+
+    secondFiles['tsconfig.json'] = `{
+      "compilerOptions": {
+        "baseUrl": ".",
+        "paths": { "@/*": ["src/*"] }
+      }
+    }`;
+    second.session.setTree(
+      await scanWorkspace(createMemoryWorkspaceFs(secondFiles)),
+    );
+    const rescanned = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(rescanned.isError).toBe(false);
+    expect(rescanned.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+  });
 });
 
 describe('knowledge bases MCP tools & prompt', () => {

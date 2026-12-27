@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '@ccb/core/config';
 import { createDraft, type FileDraft } from '@ccb/core/outputState';
 import type { KbEntrySummary } from '@ccb/core/protocol';
-import { defaultCheckedPaths } from '../src/components/KnowledgeBaseModal';
+import {
+  collectSaveRows,
+  defaultCheckedPaths,
+  hasSavableKbDescriptions,
+} from '../src/components/KnowledgeBaseModal';
 
 function entry(
   workspaceRelPath: string,
@@ -46,5 +50,28 @@ describe('KnowledgeBaseModal defaultCheckedPaths', () => {
     );
 
     expect([...checked].sort()).toEqual(['.env.example', 'src/util.ts']);
+  });
+});
+
+describe('KnowledgeBaseModal collectSaveRows', () => {
+  it('marks an opted-out glob-matched description as sensitive and blocks save', () => {
+    const optedOut: FileDraft = {
+      ...createDraft('.env.example', false),
+      mode: 'description',
+      sensitive: false,
+      sensitiveManual: true,
+      description: 'Example environment template.',
+      descriptionEdited: true,
+    };
+
+    expect(collectSaveRows([optedOut], DEFAULT_CONFIG.sensitiveFiles)).toEqual([
+      expect.objectContaining({
+        workspaceRelPath: '.env.example',
+        sensitive: true,
+      }),
+    ]);
+    expect(
+      hasSavableKbDescriptions([optedOut], DEFAULT_CONFIG.sensitiveFiles),
+    ).toBe(false);
   });
 });

@@ -342,7 +342,9 @@ async function resolveKbTarget(
     return { folder, kb };
   }
 
-  const discovered = await store.discover();
+  const discovered = await store.discover(
+    readExtensionConfig().knowledgeBases.globs,
+  );
   if (discovered.length === 0) {
     void vscode.window.showInformationMessage(
       'No Knowledge Bases found (.ccb/kb/).',

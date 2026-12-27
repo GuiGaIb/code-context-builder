@@ -958,7 +958,41 @@ function scanMultilineMatches(
     (left, right) =>
       left.startLine - right.startLine || left.endLine - right.endLine,
   );
-  return matches;
+  return mergeOverlappingMultilineMatches(matches);
+}
+
+/**
+ * Coalesce overlapping or line-sharing multi-line matches so range masking
+ * walks a single span and never rewinds the line cursor.
+ */
+function mergeOverlappingMultilineMatches(
+  matches: readonly MultilineSecretMatch[],
+): MultilineSecretMatch[] {
+  if (matches.length === 0) {
+    return [];
+  }
+  const merged: MultilineSecretMatch[] = [];
+  let prev: MultilineSecretMatch = { ...matches[0]! };
+  for (let i = 1; i < matches.length; i += 1) {
+    const match = matches[i]!;
+    if (match.startLine > prev.endLine) {
+      merged.push(prev);
+      prev = { ...match };
+      continue;
+    }
+    if (match.endLine <= prev.endLine) {
+      continue;
+    }
+    prev.endLine = match.endLine;
+    prev.rule =
+      prev.rule === 'PEM Private Key' && match.rule === 'PEM Private Key'
+        ? 'PEM Private Key'
+        : prev.rule !== 'PEM Private Key'
+          ? prev.rule
+          : match.rule;
+  }
+  merged.push(prev);
+  return merged;
 }
 
 function redactRangeFromFullText(
@@ -1062,7 +1096,7 @@ function applyMultilineMasks(
       line += 1;
       continue;
     }
-    const overlapStart = Math.max(start, match.startLine);
+    const overlapStart = Math.max(line, match.startLine);
     const overlapEnd = Math.min(end, match.endLine);
     if (collapse) {
       lines.push(
@@ -1102,7 +1136,7 @@ function collapseMultilineMasks(
       line += 1;
       continue;
     }
-    const overlapStart = Math.max(start, match.startLine);
+    const overlapStart = Math.max(line, match.startLine);
     const overlapEnd = Math.min(end, match.endLine);
     lines.push(
       ...collapsedReplacement(
