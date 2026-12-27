@@ -17,6 +17,11 @@ export interface CcbDirMigrationAccess {
   copyFile(fromRelPath: string, toRelPath: string): Promise<void>;
   deleteFile(workspaceRelPath: string): Promise<void>;
   removeEmptyDir?(relDir: string): Promise<void>;
+  /** Optional short-circuit probe returning true as soon as one matching file is found under `relDir`. */
+  hasMatchingFile?(
+    relDir: string,
+    predicate: (workspaceRelPath: string) => boolean,
+  ): Promise<boolean>;
 }
 
 export interface LegacyCodeContextDetection {
@@ -44,11 +49,11 @@ export interface CcbDirMigrationResult {
   removedEmptyDirs: string[];
 }
 
-function isLegacyPresetFile(relPath: string): boolean {
+export function isLegacyPresetFile(relPath: string): boolean {
   return relPath.toLowerCase().endsWith(YAML_PRESET_EXTENSION);
 }
 
-function isLegacySnapshotFile(relPath: string): boolean {
+export function isLegacySnapshotFile(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   return SNAPSHOT_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
@@ -102,6 +107,29 @@ export async function detectLegacyCodeContextDirs(
     presetCount,
     snapshotCount,
   };
+}
+
+/**
+ * True when any legacy `.code-context` preset or snapshot artifact exists.
+ * Prefers `hasMatchingFile` so callers can stop at the first hit without listing snapshots
+ * after a preset match. Falls back to {@link detectLegacyCodeContextDirs} when the probe is absent.
+ */
+export async function hasLegacyCodeContextArtifacts(
+  access: Pick<CcbDirMigrationAccess, 'listFiles' | 'hasMatchingFile'>,
+): Promise<boolean> {
+  if (access.hasMatchingFile !== undefined) {
+    if (
+      await access.hasMatchingFile(LEGACY_PRESETS_DIRECTORY, isLegacyPresetFile)
+    ) {
+      return true;
+    }
+    return access.hasMatchingFile(
+      LEGACY_SNAPSHOTS_DIRECTORY,
+      isLegacySnapshotFile,
+    );
+  }
+  const detected = await detectLegacyCodeContextDirs(access);
+  return detected.hasLegacyPresets || detected.hasLegacySnapshots;
 }
 
 /**

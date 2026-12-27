@@ -1,7 +1,12 @@
 import type { RangeAnchor, RangeDrift } from './rangeDrift';
 import type { BuiltInTaskTemplateId } from './taskTemplates';
 import type { PathAliasScope } from './tsconfigAliases';
-import type { OutputFormat, OutputMode, TreeStyle } from './types';
+import type {
+  OutputFormat,
+  OutputMode,
+  RedactionOccurrence,
+  TreeStyle,
+} from './types';
 
 /** Why the webview is reading file text. Diff may exceed the per-file hard limit, up to 25 MB. */
 export type ContentReadPurpose = 'full' | 'diff' | 'peek';
@@ -146,6 +151,14 @@ export interface FileSlice {
   content: string;
   /** Host classification of this span, including relocation when the full file was read. */
   drift?: RangeDrift;
+  /**
+   * Present when a host-sliced range straddled a multi-line secret boundary
+   * and was pre-masked on the host.
+   */
+  redacted?: {
+    matchCount: number;
+    occurrences: readonly RedactionOccurrence[];
+  };
 }
 
 /** Anchor sent with a ranged read so the host can classify drift against the full file. */

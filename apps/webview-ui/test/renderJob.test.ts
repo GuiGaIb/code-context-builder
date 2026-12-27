@@ -426,3 +426,163 @@ describe('WorkerRenderSession delta hydration and per-part cache', () => {
     expect('peekContent' in patch).toBe(false);
   });
 });
+
+describe('computeDocumentFingerprint compact prose digests', () => {
+  const defaultRedact: RedactOptions = {
+    enableInlineRedaction: true,
+    builtInRedactPatterns: true,
+    redactStrictness: 'standard',
+    redactPatterns: [],
+  };
+
+  it('keeps fingerprints under 2 KB even with large KB descriptions and preambles', () => {
+    const description = 'K'.repeat(50 * 1024);
+    const preamble = 'P'.repeat(20 * 1024);
+    const draft = setDescription(
+      setMode(makeDraft('src/kb.ts', 'export const kb = 1;\n'), 'description'),
+      description,
+    );
+    const descriptor = buildDocDescriptor(
+      'kb',
+      [draft],
+      {
+        customRoot: '',
+        documentTitle: 'KB',
+        documentPreamble: preamble,
+        treeStyle: 'unicode',
+        outputFormat: 'markdown',
+      },
+      defaultRedact,
+    );
+    expect(descriptor.fingerprint.length).toBeLessThan(2048);
+    expect(descriptor.files[0]?.description).toBe(description);
+    expect(descriptor.meta.documentPreamble).toBe(preamble);
+  });
+
+  it('hits cache when nothing changes and invalidates on same-length prose edits', () => {
+    const session = new WorkerRenderSession();
+    const rangeRow = createRangeRow('L1:1', 'Note A');
+    const baseDraft = setPrependedFileText(
+      setDescription(
+        setRangeRows(
+          setMode(makeDraft('src/edit.ts', 'export const n = 1;\n'), 'ranges'),
+          [rangeRow],
+        ),
+        'Desc A',
+      ),
+      'File A',
+    );
+
+    const render = (
+      draft: FileDraft,
+      options: Parameters<typeof buildDocumentMeta>[0],
+      seq: number,
+    ) => {
+      const doc = buildDocDescriptor('doc', [draft], options, defaultRedact);
+      return session.applyDeltaAndRender({
+        type: 'RENDER_DELTA',
+        seq,
+        upserts: [
+          extractFilePayloadPatch(draft, computeFilePayloadRevision(draft)),
+        ],
+        removedPaths: [],
+        redactOptions: defaultRedact,
+        documents: [doc],
+      });
+    };
+
+    const baseOptions = {
+      customRoot: '',
+      documentTitle: 'Edit',
+      documentPreamble: 'Preamble A',
+      taskInstructions: 'Task Axxx',
+      taskTemplateId: 'custom',
+      treeStyle: 'unicode' as const,
+      outputFormat: 'markdown' as const,
+      splitPartMeta: {
+        partIndex: 1,
+        totalParts: 1,
+        parentTitle: 'Split',
+        sharedPreamble: 'Shared A',
+      },
+    };
+
+    const first = render(baseDraft, baseOptions, 1);
+    expect(session.renderExecutionCount).toBe(1);
+
+    const cached = render(baseDraft, baseOptions, 2);
+    expect(session.renderExecutionCount).toBe(1);
+    expect(cached[0]).toBe(first[0]);
+
+    const described = setDescription(
+      setMode(baseDraft, 'description'),
+      'Desc B',
+    );
+    const afterDescription = render(described, baseOptions, 3);
+    expect(session.renderExecutionCount).toBe(2);
+    expect(afterDescription[0]?.result.markdown).toContain('Desc B');
+
+    const prepended = setPrependedFileText(
+      setMode(described, 'ranges'),
+      'File B',
+    );
+    const afterPrepended = render(prepended, baseOptions, 4);
+    expect(session.renderExecutionCount).toBe(3);
+    expect(afterPrepended[0]?.result.markdown).toContain('File B');
+
+    const afterPreamble = render(
+      prepended,
+      { ...baseOptions, documentPreamble: 'Preamble B' },
+      5,
+    );
+    expect(session.renderExecutionCount).toBe(4);
+    expect(afterPreamble[0]?.result.markdown).toContain('Preamble B');
+
+    const afterTask = render(
+      prepended,
+      {
+        ...baseOptions,
+        documentPreamble: 'Preamble B',
+        taskInstructions: 'Task Bxxx',
+      },
+      6,
+    );
+    expect(session.renderExecutionCount).toBe(5);
+    expect(afterTask[0]?.result.markdown).toContain('Task Bxxx');
+
+    const afterShared = render(
+      prepended,
+      {
+        ...baseOptions,
+        documentPreamble: 'Preamble B',
+        taskInstructions: 'Task Bxxx',
+        splitPartMeta: {
+          ...baseOptions.splitPartMeta,
+          sharedPreamble: 'Shared B',
+        },
+      },
+      7,
+    );
+    expect(session.renderExecutionCount).toBe(6);
+    expect(afterShared[0]?.result.markdown).toContain('Shared B');
+
+    const ranged = setRangeRows(prepended, [
+      { ...rangeRow, prependedText: 'Note B' },
+    ]);
+    const afterRange = render(
+      ranged,
+      {
+        ...baseOptions,
+        documentPreamble: 'Preamble B',
+        taskInstructions: 'Task Bxxx',
+        splitPartMeta: {
+          ...baseOptions.splitPartMeta,
+          sharedPreamble: 'Shared B',
+        },
+      },
+      8,
+    );
+    expect(session.renderExecutionCount).toBe(7);
+    expect(afterRange[0]?.result.markdown).toContain('Note B');
+  });
+});

@@ -1,13 +1,22 @@
 import {
   BINARY_DESCRIPTION,
-  SENSITIVE_MANUAL_MESSAGE,
+  TOTAL_HARD_LIMIT_BLOCKER,
+  TOTAL_SOFT_LIMIT_WARNING,
+  evaluateFileByteLimit,
+  evaluateTotalByteLimit,
+  fileHardLimitBlocker,
+  fileSoftLimitWarning,
+  gitignoreWarning,
   hardSkipMessage,
-} from '@ccb/core/outputState';
+  missingDescriptionMessage,
+  resolveEffectiveSensitivity,
+  shouldBlockUnmatchedDrift,
+  shouldWarnOrBlockGitignore,
+  unmatchedDriftBlocker,
+} from '@ccb/core/contextPolicy';
 import {
   BINARY_SAMPLE_BYTES,
-  BYTES_PER_KB,
   MAX_RANGED_FILE_BYTES,
-  classifyFileLimit,
   isBinary,
   isBinaryPath,
   normalizeLineEndings,
@@ -21,10 +30,7 @@ import {
   matchSensitiveFile,
   resolveLanguage,
 } from '@ccb/core/globResolver';
-import {
-  classifyTotalLimit,
-  generateMarkdown,
-} from '@ccb/core/markdownGenerator';
+import { generateMarkdown } from '@ccb/core/markdownGenerator';
 import type { CompiledScrubber } from '@ccb/core/nameScrubber';
 import {
   isGitInternalPath,
@@ -318,12 +324,13 @@ export async function buildBundle(
     request.redactor,
     request.scrubber,
   );
-  const totalLevel = classifyTotalLimit(
+  const totalLimit = evaluateTotalByteLimit(
     generated.totalDocBytes,
-    config.totalSoftLimitKB,
-    config.totalHardLimitKB,
+    config,
+    request.policy,
+    request.totalSizeAck,
   );
-  if (totalLevel === 'hard') {
+  if (totalLimit.level === 'hard') {
     return {
       ok: false,
       fileCount: 0,
@@ -331,16 +338,13 @@ export async function buildBundle(
       estimatedTokens: 0,
       customRoot: root.root,
       warnings,
-      copyBlockers: ['The document exceeds the hard size limit.'],
+      copyBlockers: [TOTAL_HARD_LIMIT_BLOCKER],
       errors: [],
       redactedMatchCount: 0,
     };
   }
-  if (
-    totalLevel === 'soft' &&
-    !(request.policy === 'active' && request.totalSizeAck === true)
-  ) {
-    warnings.push('The document exceeds the soft size limit.');
+  if (totalLimit.unacknowledgedSoft) {
+    warnings.push(TOTAL_SOFT_LIMIT_WARNING);
   }
   const scrubbedSelected =
     request.scrubber === undefined
@@ -424,14 +428,13 @@ async function validateConcreteFile(
     config.sensitiveFiles,
     file.innerRelPath,
   );
-  if (sensitiveMessage !== undefined) {
-    files.push(
-      describedEntry(
-        file,
-        callerDescription(file.description, sensitiveMessage),
-        true,
-      ),
-    );
+  const sensitivity = resolveEffectiveSensitivity({
+    policy: 'stateless',
+    matchedSensitiveMessage: sensitiveMessage,
+    callerDescription: file.description,
+  });
+  if (sensitivity.sensitive) {
+    files.push(describedEntry(file, sensitivity.description, true));
     return finish();
   }
   if (isBinaryPath(file.workspaceRelPath)) {
@@ -451,7 +454,7 @@ async function validateConcreteFile(
     if (file.mode === 'description') {
       const description = file.description?.trim() ?? '';
       if (description === '') {
-        errors.push(`Enter a custom description (${file.workspaceRelPath}).`);
+        errors.push(missingDescriptionMessage(file.workspaceRelPath));
         return finish();
       }
       files.push(describedEntry(file, description, false));
@@ -715,13 +718,17 @@ async function prepareFile(
   rememberInner(access, file);
   const warnings: string[] = [];
   const noteIgnored = (): void => {
-    if (!config.respectGitignore || !file.ignored) {
+    if (
+      !shouldWarnOrBlockGitignore({
+        respectGitignore: config.respectGitignore,
+        ignored: file.ignored,
+        policy,
+        gitignoreAck: file.gitignoreAck,
+      })
+    ) {
       return;
     }
-    if (policy === 'active' && file.gitignoreAck) {
-      return;
-    }
-    warnings.push(`Gitignored file included: ${file.workspaceRelPath}.`);
+    warnings.push(gitignoreWarning(file.workspaceRelPath));
   };
 
   const sensitiveMessage = matchSensitiveFile(
@@ -729,18 +736,21 @@ async function prepareFile(
     config.sensitiveFiles,
     file.innerRelPath,
   );
-  const optedOut = policy === 'active' && file.sensitive === false;
-  const manualSensitive = file.sensitive === true;
-  if ((sensitiveMessage !== undefined && !optedOut) || manualSensitive) {
+  const sensitivity = resolveEffectiveSensitivity({
+    policy,
+    explicitSensitive: file.sensitive,
+    matchedSensitiveMessage: sensitiveMessage,
+    callerDescription: file.description,
+  });
+  if (sensitivity.sensitive) {
     noteIgnored();
-    const fallback = sensitiveMessage ?? SENSITIVE_MANUAL_MESSAGE;
     return {
       warnings,
       selected: selectedDescription(
         file,
         customRoot,
         config,
-        callerDescription(file.description, fallback),
+        sensitivity.description,
         true,
       ),
     };
@@ -776,7 +786,7 @@ async function prepareFile(
 
   if (
     file.mode === 'full' &&
-    byteSize > config.fileHardLimitKB * BYTES_PER_KB
+    evaluateFileByteLimit(byteSize, config, policy).level === 'hard'
   ) {
     noteIgnored();
     if (policy === 'stateless') {
@@ -792,7 +802,7 @@ async function prepareFile(
     }
     return {
       warnings,
-      blocker: `Resolve the hard size limit on ${file.workspaceRelPath}.`,
+      blocker: fileHardLimitBlocker(file.workspaceRelPath),
     };
   }
 
@@ -833,7 +843,7 @@ async function prepareFile(
     }
     const description = file.description?.trim() ?? '';
     if (description === '') {
-      const message = `Enter a custom description (${file.workspaceRelPath}).`;
+      const message = missingDescriptionMessage(file.workspaceRelPath);
       return policy === 'active'
         ? { warnings, blocker: message }
         : { warnings, error: message };
@@ -890,7 +900,7 @@ async function prepareFile(
     const text =
       outlineText ?? '_No document symbols available for this file._';
     const payload = utf8ByteLength(text);
-    if (payload > config.fileHardLimitKB * BYTES_PER_KB) {
+    if (evaluateFileByteLimit(payload, config, policy).level === 'hard') {
       noteIgnored();
       if (policy === 'stateless') {
         return {
@@ -905,7 +915,7 @@ async function prepareFile(
       }
       return {
         warnings,
-        blocker: `Resolve the hard size limit on ${file.workspaceRelPath}.`,
+        blocker: fileHardLimitBlocker(file.workspaceRelPath),
       };
     }
     noteIgnored();
@@ -924,18 +934,24 @@ async function prepareFile(
         ? { warnings, blocker: message }
         : { warnings, error: message };
     }
-    if (policy === 'active' && !file.driftAck) {
-      const driftBlocker = findUnmatchedRangeDrift(file, loaded.lines);
-      if (driftBlocker !== undefined) {
-        return { warnings, blocker: driftBlocker };
-      }
+    if (
+      shouldBlockUnmatchedDrift({
+        policy,
+        hasUnmatchedDrift: findUnmatchedRangeDrift(file, loaded.lines),
+        driftAck: file.driftAck,
+      })
+    ) {
+      return {
+        warnings,
+        blocker: unmatchedDriftBlocker(file.workspaceRelPath),
+      };
     }
     const parsed = toParsedRanges(ranges.ranges, loaded.lines);
     const payload = parsed.reduce(
       (sum, range) => sum + utf8ByteLength(range.content ?? ''),
       0,
     );
-    if (payload > config.fileHardLimitKB * BYTES_PER_KB) {
+    if (evaluateFileByteLimit(payload, config, policy).level === 'hard') {
       noteIgnored();
       if (policy === 'stateless') {
         return {
@@ -950,19 +966,26 @@ async function prepareFile(
       }
       return {
         warnings,
-        blocker: `Resolve the hard size limit on ${file.workspaceRelPath}.`,
+        blocker: fileHardLimitBlocker(file.workspaceRelPath),
       };
     }
     noteIgnored();
     noteSoft(warnings, policy, file, payload, config);
     return {
       warnings,
-      selected: selectedText(file, customRoot, config, 'ranges', '', parsed),
+      selected: selectedText(
+        file,
+        customRoot,
+        config,
+        'ranges',
+        loaded.text,
+        parsed,
+      ),
     };
   }
 
   const payload = utf8ByteLength(loaded.text);
-  if (payload > config.fileHardLimitKB * BYTES_PER_KB) {
+  if (evaluateFileByteLimit(payload, config, policy).level === 'hard') {
     noteIgnored();
     if (policy === 'stateless') {
       return {
@@ -977,7 +1000,7 @@ async function prepareFile(
     }
     return {
       warnings,
-      blocker: `Resolve the hard size limit on ${file.workspaceRelPath}.`,
+      blocker: fileHardLimitBlocker(file.workspaceRelPath),
     };
   }
   noteIgnored();
@@ -1038,7 +1061,7 @@ async function prepareDiff(
   const displayRelPath = displayPath(file.workspaceRelPath, customRoot);
   const payload = diffPayload(baseText, headText, displayRelPath, ref);
   const bytes = utf8ByteLength(payload.text);
-  if (bytes > config.fileHardLimitKB * BYTES_PER_KB) {
+  if (evaluateFileByteLimit(bytes, config, policy).level === 'hard') {
     noteIgnored();
     if (policy === 'stateless') {
       return {
@@ -1053,7 +1076,7 @@ async function prepareDiff(
     }
     return {
       warnings,
-      blocker: `Resolve the hard size limit on ${file.workspaceRelPath}.`,
+      blocker: fileHardLimitBlocker(file.workspaceRelPath),
     };
   }
   noteIgnored();
@@ -1075,10 +1098,10 @@ async function prepareDiff(
 function findUnmatchedRangeDrift(
   file: ConcreteFile,
   lines: readonly string[],
-): string | undefined {
+): boolean {
   const specs = file.ranges ?? [];
   if (!specs.some((range) => range.anchor !== undefined)) {
-    return undefined;
+    return false;
   }
   const scan = scanLines(lines);
   for (const range of specs) {
@@ -1091,10 +1114,10 @@ function findUnmatchedRangeDrift(
     }
     const drift = evaluateRangeDrift(lines, span, range.anchor, scan);
     if (drift.status === 'drifted_unmatched') {
-      return `Acknowledge or relocate the drifted line range on ${file.workspaceRelPath}.`;
+      return true;
     }
   }
-  return undefined;
+  return false;
 }
 
 function validateRanges(
@@ -1309,18 +1332,13 @@ function noteSoft(
   payload: number,
   config: ExtensionConfig,
 ): void {
-  const level = classifyFileLimit(
-    payload,
-    config.fileSoftLimitKB,
-    config.fileHardLimitKB,
-  );
-  if (level !== 'soft') {
+  if (
+    !evaluateFileByteLimit(payload, config, policy, file.sizeWarningAck)
+      .unacknowledgedSoft
+  ) {
     return;
   }
-  if (policy === 'active' && file.sizeWarningAck) {
-    return;
-  }
-  warnings.push(`Size warning on ${file.workspaceRelPath}.`);
+  warnings.push(fileSoftLimitWarning(file.workspaceRelPath));
 }
 
 function defaultMode(entry: EntryWithAcks): OutputMode {
@@ -1334,14 +1352,6 @@ function defaultMode(entry: EntryWithAcks): OutputMode {
     return 'description';
   }
   return 'full';
-}
-
-function callerDescription(
-  provided: string | undefined,
-  fallback: string,
-): string {
-  const trimmed = provided?.trim() ?? '';
-  return trimmed === '' ? fallback : trimmed;
 }
 
 function displayPath(workspaceRelPath: string, customRoot: string): string {

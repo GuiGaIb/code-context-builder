@@ -2,14 +2,18 @@ import {
   classifyByteLimit,
   normalizeLineEndings,
   normalizeTrimmedText,
-  sliceLines,
-  splitLines,
   utf8ByteLength,
 } from './fileInspector';
 import type { CompiledScrubber } from './nameScrubber';
 import { normalizeRelativePath } from './paths';
 import { cachedRedact, cachedWrapped } from './renderCache';
-import { appendOccurrences, type CompiledRedactor } from './secretRedactor';
+import {
+  appendOccurrences,
+  redactSelectedRange,
+  scanFileForRangeRedaction,
+  type CompiledRedactor,
+  type FileRangeScan,
+} from './secretRedactor';
 import { orderSelectedFiles, renderTree } from './treeRenderer';
 import type {
   FileRedactionCount,
@@ -332,17 +336,14 @@ function renderRanges(
   const note = takeNote(file.prependedFileText, redactor, scrubber);
   let redactedMatchCount = note.matchCount;
   appendOccurrences(occurrences, note.occurrences);
-  let lines: string[] | undefined;
+  const scan = rangeScanFor(file, redactor);
   const sections = (file.ranges ?? []).map((range) => {
     const rangeNote = takeNote(range.prependedText, redactor, scrubber);
     redactedMatchCount += rangeNote.matchCount;
     appendOccurrences(occurrences, rangeNote.occurrences);
-    const body =
-      range.content ??
-      sliceLines((lines ??= splitLines(file.content)), range.start, range.end);
-    const code = takeCode(body, redactor, scrubber);
+    const code = takeRangeCode(file, range, redactor, scrubber, scan);
     redactedMatchCount += code.matchCount;
-    appendOccurrences(occurrences, code.occurrences, range.start - 1);
+    appendOccurrences(occurrences, code.occurrences);
     const block = wrapCodeBlock(code.text, file.languageId);
     return `#### \`${range.header}\`\n\n${rangeNote.text}${block}\n\n---\n\n`;
   });
@@ -434,6 +435,46 @@ function takeNote(
     text: `${sanitized}\n\n`,
     matchCount: processed.matchCount,
     occurrences: processed.occurrences,
+  };
+}
+
+function rangeScanFor(
+  file: SelectedFile,
+  redactor: CompiledRedactor | undefined,
+): FileRangeScan | undefined {
+  if (file.content.length === 0) {
+    return undefined;
+  }
+  return scanFileForRangeRedaction(file.content, redactor);
+}
+
+function takeRangeCode(
+  file: SelectedFile,
+  range: NonNullable<SelectedFile['ranges']>[number],
+  redactor: CompiledRedactor | undefined,
+  scrubber: CompiledScrubber | undefined,
+  scan: FileRangeScan | undefined,
+): {
+  text: string;
+  matchCount: number;
+  occurrences: readonly RedactionOccurrence[];
+} {
+  const redacted = redactSelectedRange(file, range, redactor, scan);
+  if (scrubber === undefined) {
+    return redacted;
+  }
+  const scrubbedText = scrubber.scrubText(redacted.text).text;
+  const occurrences =
+    redacted.occurrences.length === 0
+      ? redacted.occurrences
+      : redacted.occurrences.map((occ) => ({
+          ...occ,
+          maskedPreview: scrubber.scrubText(occ.maskedPreview).text,
+        }));
+  return {
+    text: scrubbedText,
+    matchCount: redacted.matchCount,
+    occurrences,
   };
 }
 

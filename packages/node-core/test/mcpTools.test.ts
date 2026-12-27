@@ -13,6 +13,8 @@ import {
   type KnowledgeBaseStore,
 } from '../src/knowledgeBaseStore';
 import { computeRangeAnchor } from '@ccb/core/rangeDrift';
+import { invalidateRelatedFilesCache } from '@ccb/core/reverseImportIndex';
+import { clearWorkspaceAliasCache } from '@ccb/core/tsconfigAliases';
 import {
   splitSnapshotFolderRelPath,
   splitSnapshotIndexFileName,
@@ -243,6 +245,8 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  clearWorkspaceAliasCache('headless:demo');
+  invalidateRelatedFilesCache('headless:demo');
   state.workspaces = [];
   state.active = undefined;
   state.reveals = [];
@@ -2063,6 +2067,159 @@ describe('split presets and crystallize_context_snapshot', () => {
       ),
     ).toEqual([]);
   });
+
+  it('resolves tsconfig path aliases and imported-by callers in the headless fallback', async () => {
+    const harness = await openFolder(
+      'demo',
+      {
+        'tsconfig.json': `{
+          "compilerOptions": {
+            "baseUrl": ".",
+            "paths": { "@/*": ["src/*"] }
+          }
+        }`,
+        'src/app.ts': "import { helper } from '@/helper';\n",
+        'src/helper.ts': 'export const helper = 1;\n',
+        'src/caller.ts': "import { helper } from '@/helper';\n",
+        'src/secret.ts':
+          "import { helper } from '@/helper';\nexport const token = 1;\n",
+      },
+      {
+        config: {
+          sensitiveFiles: {
+            ...DEFAULT_CONFIG.sensitiveFiles,
+            '**/secret.ts': 'Secret source omitted.',
+          },
+        },
+        forbidden: {
+          'src/secret.ts': ['fileSize', 'readFileSample', 'readFileBytes'],
+        },
+      },
+    );
+    use(harness);
+
+    const related = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(related.isError).toBe(false);
+    expect(related.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+        { workspaceRelPath: 'src/caller.ts', relationship: 'imported-by' },
+      ],
+    });
+
+    const fromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(fromApp.isError).toBe(false);
+    expect(fromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+    expect(
+      harness.access.reads.filter((read) => read.path === 'src/secret.ts'),
+    ).toEqual([]);
+  });
+
+  it('does not reuse headless related-file caches across demo sessions or after setTree', async () => {
+    const first = await openFolder('demo', {
+      'tsconfig.json': `{
+        "compilerOptions": {
+          "baseUrl": ".",
+          "paths": { "@/*": ["src/*"] }
+        }
+      }`,
+      'src/app.ts': "import { helper } from '@/helper';\n",
+      'src/helper.ts': 'export const helper = 1;\n',
+      'lib/helper.ts': 'export const helper = 2;\n',
+    });
+    use(first);
+
+    const firstFromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(firstFromApp.isError).toBe(false);
+    expect(firstFromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+    const firstCallers = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(firstCallers.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+      ],
+    });
+
+    const secondFiles: Record<string, string> = {
+      'tsconfig.json': `{
+        "compilerOptions": {
+          "baseUrl": ".",
+          "paths": { "@/*": ["lib/*"] }
+        }
+      }`,
+      'src/app.ts': "import { helper } from '@/helper';\n",
+      'src/helper.ts': 'export const helper = 1;\n',
+      'lib/helper.ts': 'export const helper = 2;\n',
+    };
+    const second = await openFolder('demo', secondFiles);
+    use(second);
+
+    const secondFromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(secondFromApp.isError).toBe(false);
+    expect(secondFromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'lib/helper.ts', relationship: 'imports' },
+      ],
+    });
+    const secondCallers = await callTool('find_related_files', {
+      path: 'lib/helper.ts',
+    });
+    expect(secondCallers.json).toEqual({
+      sourcePath: 'lib/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+      ],
+    });
+    const staleSrcCallers = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(staleSrcCallers.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [],
+    });
+
+    secondFiles['tsconfig.json'] = `{
+      "compilerOptions": {
+        "baseUrl": ".",
+        "paths": { "@/*": ["src/*"] }
+      }
+    }`;
+    second.session.setTree(
+      await scanWorkspace(createMemoryWorkspaceFs(secondFiles)),
+    );
+    const rescanned = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(rescanned.isError).toBe(false);
+    expect(rescanned.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+  });
 });
 
 describe('knowledge bases MCP tools & prompt', () => {
@@ -2385,6 +2542,56 @@ describe('knowledge bases MCP tools & prompt', () => {
     });
     expect(blockedCurate.isError).toBe(true);
     expect(harness.access.reads).toHaveLength(0);
+  });
+
+  it('warns when upsert_knowledge_base writes outside knowledgeBases.globs', async () => {
+    const files = {
+      'src/auth.ts': 'export function verify() { return true; }\n',
+    };
+    const root = await makeDiskWorkspace(files);
+    const harness = await openFolder('demo', files, {
+      config: {
+        mcp: {
+          ...DEFAULT_CONFIG.mcp,
+          allowPresetMutation: true,
+          presetMutationPolicy: 'always',
+        },
+      },
+    });
+    use(harness, 'demo');
+    state.kbStores.set(
+      'demo',
+      createKnowledgeBaseStore(createNodeKbWorkspaceFs(root), {
+        now: () => '2026-12-23T12:00:00.000Z',
+      }),
+    );
+
+    const custom = await callTool('upsert_knowledge_base', {
+      kbDir: 'docs/custom-kb/auth',
+      name: 'Custom Auth',
+      entries: [
+        { path: 'src/auth.ts', description: '- **Role:** Session guard.' },
+      ],
+    });
+    expect(custom.isError).toBe(false);
+    const customPayload = custom.json as { kbDir: string; warning?: string };
+    expect(customPayload.kbDir).toBe('docs/custom-kb/auth');
+    expect(customPayload.warning).toContain('knowledgeBases.globs');
+
+    const standard = await callTool('upsert_knowledge_base', {
+      kbDir: '.ccb/kb/auth',
+      name: 'Auth',
+      entries: [
+        { path: 'src/auth.ts', description: '- **Role:** Session guard.' },
+      ],
+    });
+    expect(standard.isError).toBe(false);
+    const standardPayload = standard.json as {
+      kbDir: string;
+      warning?: string;
+    };
+    expect(standardPayload.kbDir).toBe('.ccb/kb/auth');
+    expect(standardPayload.warning).toBeUndefined();
   });
 });
 

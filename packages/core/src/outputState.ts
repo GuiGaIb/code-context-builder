@@ -6,7 +6,21 @@ import {
   splitLines,
   utf8ByteLength,
 } from './fileInspector';
-import { formatByteSize } from './format';
+import {
+  BINARY_DESCRIPTION,
+  SENSITIVE_MANUAL_MESSAGE,
+  TOTAL_HARD_LIMIT_BLOCKER,
+  TOTAL_SOFT_LIMIT_BLOCKER,
+  fileHardLimitBlocker,
+  fileSoftLimitBlocker,
+  gitignoreBlocker,
+  hardSkipMessage,
+  missingDescriptionMessage,
+  shouldBlockUnmatchedDrift,
+  shouldWarnOrBlockGitignore,
+  softSkipMessage,
+  unmatchedDriftBlocker,
+} from './contextPolicy';
 import { normalizeRelativePath } from './paths';
 import {
   canonicalRangeSpec,
@@ -30,6 +44,7 @@ import type {
   OutputFormat,
   OutputMode,
   ParsedRange,
+  RedactionOccurrence,
   SelectedFile,
   SizeLimits,
   SplitPartMeta,
@@ -37,9 +52,12 @@ import type {
 } from './types';
 import { diffPayload } from './unifiedDiff';
 
-export const BINARY_DESCRIPTION = '_Binary file omitted_';
-export const SENSITIVE_MANUAL_MESSAGE =
-  'This file has been marked as sensitive';
+export {
+  BINARY_DESCRIPTION,
+  SENSITIVE_MANUAL_MESSAGE,
+  hardSkipMessage,
+  softSkipMessage,
+};
 
 /** Host facts for one file. Paths used for globs stay workspace-relative and are not stored here. */
 export interface FileFacts {
@@ -60,6 +78,14 @@ export interface LoadedRangeSlice {
   content: string;
   /** Host classification, when the slice was read with an anchor. */
   drift?: RangeDrift;
+  /**
+   * Present when a host-sliced range straddled a multi-line secret boundary
+   * and was pre-masked on the host.
+   */
+  redacted?: {
+    matchCount: number;
+    occurrences: readonly RedactionOccurrence[];
+  };
 }
 
 export interface RangeRow {
@@ -767,7 +793,12 @@ export function gitignoreBlocks(
   draft: FileDraft,
   respectGitignore: boolean,
 ): boolean {
-  return respectGitignore && isIgnored(draft) && !draft.gitignoreAck;
+  return shouldWarnOrBlockGitignore({
+    respectGitignore,
+    ignored: isIgnored(draft),
+    policy: 'active',
+    gitignoreAck: draft.gitignoreAck,
+  });
 }
 
 export function hasUnmatchedRangeDrift(draft: FileDraft): boolean {
@@ -780,7 +811,11 @@ export function hasUnmatchedRangeDrift(draft: FileDraft): boolean {
 }
 
 export function unmatchedDriftBlocks(draft: FileDraft): boolean {
-  return hasUnmatchedRangeDrift(draft) && !draft.driftAck;
+  return shouldBlockUnmatchedDrift({
+    policy: 'active',
+    hasUnmatchedDrift: hasUnmatchedRangeDrift(draft),
+    driftAck: draft.driftAck,
+  });
 }
 
 export function descriptionError(draft: FileDraft): string | undefined {
@@ -788,7 +823,7 @@ export function descriptionError(draft: FileDraft): string | undefined {
     return undefined;
   }
   if (draft.description.trim().length === 0) {
-    return 'Enter a custom description.';
+    return missingDescriptionMessage();
   }
   return undefined;
 }
@@ -841,6 +876,9 @@ export function rangeValidation(draft: FileDraft): {
         ...range,
         prependedText: row.prependedText,
         ...(loaded !== undefined ? { content: loaded.content } : {}),
+        ...(loaded?.redacted !== undefined
+          ? { redacted: loaded.redacted }
+          : {}),
       });
     }
   }
@@ -907,7 +945,7 @@ export function copyBlockers(
     const label = draft.workspaceRelPath;
     const limit = fileLimitState(draft, limits);
     if (limit.level === 'hard') {
-      blockers.push({ message: `Resolve the hard size limit on ${label}.` });
+      blockers.push({ message: fileHardLimitBlocker(label) });
     }
     if (
       draft.mode === 'ranges' &&
@@ -919,31 +957,23 @@ export function copyBlockers(
     }
     const description = descriptionError(draft);
     if (description !== undefined) {
-      blockers.push({
-        message: `${description.replace(/\.$/, '')} (${label}).`,
-      });
+      blockers.push({ message: missingDescriptionMessage(label) });
     }
     if (limit.level === 'soft' && !draft.sizeWarningAck) {
-      blockers.push({
-        message: `Acknowledge the size warning on ${label}, or suppress all warnings.`,
-      });
+      blockers.push({ message: fileSoftLimitBlocker(label) });
     }
     if (gitignoreBlocks(draft, respectGitignore)) {
-      blockers.push({
-        message: `Acknowledge the .gitignore warning on ${label}, or skip the file.`,
-      });
+      blockers.push({ message: gitignoreBlocker(label) });
     }
     if (unmatchedDriftBlocks(draft)) {
-      blockers.push({
-        message: `Acknowledge or relocate the drifted line range on ${label}.`,
-      });
+      blockers.push({ message: unmatchedDriftBlocker(label) });
     }
   }
   if (total.level === 'hard') {
-    blockers.push({ message: 'The document exceeds the hard size limit.' });
+    blockers.push({ message: TOTAL_HARD_LIMIT_BLOCKER });
   }
   if (total.level === 'soft' && !total.acknowledged) {
-    blockers.push({ message: 'Acknowledge the total size warning.' });
+    blockers.push({ message: TOTAL_SOFT_LIMIT_BLOCKER });
   }
   return blockers;
 }
@@ -1331,14 +1361,6 @@ function releaseReadError(before: FileDraft, after: FileDraft): FileDraft {
     return after;
   }
   return clearReadError(after);
-}
-
-export function hardSkipMessage(bytes: number): string {
-  return `_Skipped: File size (${formatByteSize(bytes)}) exceeds hard limit_`;
-}
-
-export function softSkipMessage(bytes: number): string {
-  return `_Skipped: File size (${formatByteSize(bytes)}) exceeds warning threshold_`;
 }
 
 function toSelectedFile(

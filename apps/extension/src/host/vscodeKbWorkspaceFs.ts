@@ -4,6 +4,9 @@ import { DEFAULT_KB_DISCOVERY_GLOBS } from '@ccb/core/config';
 import {
   KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
+  compileKbDirGlobs,
+  shouldSkipKbManifestDir,
+  walkRootsForKbGlobs,
 } from '@ccb/core/knowledgeBase';
 import {
   comparePathSegments,
@@ -26,6 +29,7 @@ import {
   workspacePathFromUri,
 } from './vscodeWorkspaceFs';
 
+const KB_READ_CONCURRENCY = 8;
 const kbChangeListeners = new Set<() => void>();
 const sharedFolderStores = new Map<string, KnowledgeBaseStore>();
 let watcherAttached = false;
@@ -138,51 +142,53 @@ export function createVscodeKbWorkspaceFs(
     async listManifestPaths(
       globs: readonly string[],
     ): Promise<readonly string[]> {
-      const matchers = compileDirGlobs(globs);
+      const matchers = compileKbDirGlobs(globs);
       if (matchers.length === 0) {
         return [];
       }
-      const startRoots = walkRootsForGlobs(globs);
+      const startRoots = walkRootsForKbGlobs(globs);
       const found = new Set<string>();
       const visitedDirs = new Set<string>();
+      const queue: string[] = [...startRoots];
 
-      const walk = async (relDir: string): Promise<void> => {
-        if (visitedDirs.has(relDir)) {
-          return;
-        }
-        visitedDirs.add(relDir);
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            if (visitedDirs.has(relDir)) {
+              return;
+            }
+            visitedDirs.add(relDir);
 
-        let entries: [string, vscode.FileType][];
-        try {
-          entries = await vscode.workspace.fs.readDirectory(toUri(relDir));
-        } catch (error) {
-          if (isFileMissing(error) || isNotDirectory(error)) {
-            return;
-          }
-          throw error;
-        }
+            let entries: [string, vscode.FileType][];
+            try {
+              entries = await vscode.workspace.fs.readDirectory(toUri(relDir));
+            } catch (error) {
+              if (isFileMissing(error) || isNotDirectory(error)) {
+                return;
+              }
+              throw error;
+            }
 
-        if (relDir !== '' && matchers.some((match) => match(relDir))) {
-          const manifestRel = `${relDir}/${KB_MANIFEST_FILENAME}`;
-          if (await isRegularFile(manifestRel)) {
-            found.add(manifestRel);
-          }
-        }
+            if (relDir !== '' && matchers.some((match) => match(relDir))) {
+              const manifestRel = `${relDir}/${KB_MANIFEST_FILENAME}`;
+              if (await isRegularFile(manifestRel)) {
+                found.add(manifestRel);
+              }
+            }
 
-        for (const [name, kind] of entries) {
-          if (isSymlink(kind) || (kind & vscode.FileType.Directory) === 0) {
-            continue;
-          }
-          if (KB_SKIP_DIRS.has(name)) {
-            continue;
-          }
-          const childRel = relDir === '' ? name : `${relDir}/${name}`;
-          await walk(childRel);
-        }
-      };
-
-      for (const startRoot of startRoots) {
-        await walk(startRoot);
+            for (const [name, kind] of entries) {
+              if (isSymlink(kind) || (kind & vscode.FileType.Directory) === 0) {
+                continue;
+              }
+              const childRel = relDir === '' ? name : `${relDir}/${name}`;
+              if (shouldSkipKbManifestDir(name, childRel, globs)) {
+                continue;
+              }
+              queue.push(childRel);
+            }
+          }),
+        );
       }
 
       return [...found].sort(comparePathSegments);
@@ -194,40 +200,45 @@ export function createVscodeKbWorkspaceFs(
         return [];
       }
       const found: string[] = [];
+      const queue: string[] = [cleanDir];
 
-      const walk = async (relDir: string): Promise<void> => {
-        let entries: [string, vscode.FileType][];
-        try {
-          entries = await vscode.workspace.fs.readDirectory(toUri(relDir));
-        } catch (error) {
-          if (isFileMissing(error) || isNotDirectory(error)) {
-            return;
-          }
-          throw error;
-        }
-
-        for (const [name, kind] of entries) {
-          if (isSymlink(kind)) {
-            continue;
-          }
-          const childRel = relDir === '' ? name : `${relDir}/${name}`;
-          if ((kind & vscode.FileType.Directory) !== 0) {
-            if (KB_SKIP_DIRS.has(name)) {
-              continue;
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            let entries: [string, vscode.FileType][];
+            try {
+              entries = await vscode.workspace.fs.readDirectory(toUri(relDir));
+            } catch (error) {
+              if (isFileMissing(error) || isNotDirectory(error)) {
+                return;
+              }
+              throw error;
             }
-            await walk(childRel);
-            continue;
-          }
-          if (
-            (kind & vscode.FileType.File) !== 0 &&
-            name.endsWith(KB_ENTRY_EXTENSION)
-          ) {
-            found.push(childRel);
-          }
-        }
-      };
 
-      await walk(cleanDir);
+            for (const [name, kind] of entries) {
+              if (isSymlink(kind)) {
+                continue;
+              }
+              const childRel = relDir === '' ? name : `${relDir}/${name}`;
+              if ((kind & vscode.FileType.Directory) !== 0) {
+                if (KB_SKIP_DIRS.has(name)) {
+                  continue;
+                }
+                queue.push(childRel);
+                continue;
+              }
+              if (
+                (kind & vscode.FileType.File) !== 0 &&
+                name.endsWith(KB_ENTRY_EXTENSION)
+              ) {
+                found.push(childRel);
+              }
+            }
+          }),
+        );
+      }
+
       return found.sort(comparePathSegments);
     },
 
@@ -336,99 +347,6 @@ export function kbDirFromManifestUri(
     ? relative.slice(0, -suffix.length)
     : undefined;
   return kbDir === undefined || kbDir === '' ? undefined : kbDir;
-}
-
-function compileDirGlobs(
-  globs: readonly string[],
-): ((relDir: string) => boolean)[] {
-  const matchers: ((relDir: string) => boolean)[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const regex = globToRegExp(normalized);
-    matchers.push((relDir) => regex.test(relDir));
-  }
-  return matchers;
-}
-
-function walkRootsForGlobs(globs: readonly string[]): string[] {
-  const prefixes: string[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const segments = normalized.split('/');
-    const literal: string[] = [];
-    for (const seg of segments) {
-      if (seg.includes('*') || seg.includes('?')) {
-        break;
-      }
-      literal.push(seg);
-    }
-    prefixes.push(literal.join('/'));
-  }
-  if (prefixes.length === 0 || prefixes.includes('')) {
-    return [''];
-  }
-  const sorted = [...new Set(prefixes)].sort(comparePathSegments);
-  const minimal: string[] = [];
-  for (const prefix of sorted) {
-    if (
-      minimal.some(
-        (parent) => prefix === parent || prefix.startsWith(`${parent}/`),
-      )
-    ) {
-      continue;
-    }
-    minimal.push(prefix);
-  }
-  return minimal;
-}
-
-function globToRegExp(pattern: string): RegExp {
-  let out = '^';
-  let i = 0;
-  while (i < pattern.length) {
-    if (pattern.startsWith('**/', i)) {
-      out += '(?:.+/)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
-      out += '(?:/.*)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('**', i)) {
-      out += '.*';
-      i += 2;
-      continue;
-    }
-    const ch = pattern[i] ?? '';
-    if (ch === '*') {
-      out += '[^/]*';
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-    i += 1;
-  }
-  out += '$';
-  return new RegExp(out);
 }
 
 function safeRelPath(workspaceRelPath: string): string {

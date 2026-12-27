@@ -20,6 +20,7 @@ import {
   evaluateRangeDrift,
   scanLines,
 } from '@ccb/core/rangeDrift';
+import { generateMarkdown } from '@ccb/core/markdownGenerator';
 import { compileRedactor } from '@ccb/core/secretRedactor';
 import {
   createMemoryWorkspaceFs,
@@ -539,6 +540,77 @@ describe('BuilderSession mirror', () => {
     expect(result.markdown).toContain('<REDACTED>');
     expect(result.markdown).not.toContain(secret);
     expect(result.totalDocBytes).toBe(utf8ByteLength(result.markdown ?? ''));
+  });
+
+  it('masks an interior multi-line PEM range using the full file text', async () => {
+    const begin = ['-----BE', 'GIN PRIVATE KEY-----'].join('');
+    const end = ['-----EN', 'D PRIVATE KEY-----'].join('');
+    const body = ['aaa111', 'bbb222', 'ccc333', 'ddd444', 'eee555'];
+    const lines = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);
+    lines[2] = begin;
+    lines[3] = body[0]!;
+    lines[4] = body[1]!;
+    lines[5] = body[2]!;
+    lines[6] = body[3]!;
+    lines[7] = body[4]!;
+    lines[8] = end;
+    const text = `${lines.join('\n')}\n`;
+    const files = { 'keys/app.ts': text };
+    const tree = await scanned(files);
+    const access = trackingAccess(files);
+    const compiled = compileRedactor({
+      enableInlineRedaction: true,
+      builtInRedactPatterns: true,
+      redactPatterns: [],
+    });
+
+    for (const outputFormat of ['markdown', 'xml'] as const) {
+      const result = await buildBundle(access, tree, config(), {
+        policy: 'stateless',
+        outputFormat,
+        documentTitle: 'Code Context',
+        redactor: compiled,
+        files: [
+          {
+            workspaceRelPath: 'keys/app.ts',
+            mode: 'ranges',
+            ranges: [{ spec: 'L4:7' }],
+          },
+        ],
+      });
+      expect(result.ok).toBe(true);
+      expect(result.markdown).toContain('<REDACTED>');
+      for (const secret of body) {
+        expect(result.markdown).not.toContain(secret);
+      }
+      const expected = generateMarkdown(
+        {
+          documentTitle: 'Code Context',
+          customRootRelToWorkspace: '',
+          treeStyle: config().treeStyle,
+          outputFormat,
+          files: [
+            {
+              workspaceRelPath: 'keys/app.ts',
+              displayRelPath: 'keys/app.ts',
+              mode: 'ranges',
+              content: text.replace(/\n$/, ''),
+              languageId: 'ts',
+              ranges: [
+                {
+                  start: 4,
+                  end: 7,
+                  header: 'L4:7',
+                  content: body.slice(0, 4).join('\n'),
+                },
+              ],
+            },
+          ],
+        },
+        compiled,
+      );
+      expect(result.markdown).toBe(expected.markdown);
+    }
   });
 
   it('keeps a large unchanged file under the hard limit when the diff is empty', async () => {

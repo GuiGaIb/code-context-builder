@@ -2,7 +2,7 @@
   "name": "code-context-builder",
   "displayName": "Code Context Builder",
   "description": "Select workspace files and copy a structured Markdown context document to the clipboard, and expose that session to local AI assistants through a loopback MCP server.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "GuillermoGarcia",
   "license": "MIT",
   "private": true,

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as vscode from 'vscode';
 import { loadWebviewHtml } from './webviewHtml';
+import { isNoisyWatchPath } from './noisyWatchPath';
 import { recordEgress } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
 import { subscribeKbChanges } from '../host/kbWatcher';
@@ -43,6 +44,7 @@ import {
   unifiedScopeLabel,
 } from '@ccb/core/multiRootPaths';
 import { createBoundedCache } from '@ccb/core/boundedCache';
+import { mapConcurrent } from '@ccb/core/concurrency';
 import {
   comparePathSegments,
   fileBasename,
@@ -144,6 +146,11 @@ import {
   parseTaskTemplateId,
   resolveTaskInstructions,
 } from '@ccb/core/taskTemplates';
+import { redactorFor } from '@ccb/core/config';
+import {
+  maskStraddlingRangeSlice,
+  scanFileForRangeRedaction,
+} from '@ccb/core/secretRedactor';
 import { batchExportIndexFileName } from '@ccb/core/snapshotFormat';
 import {
   renderIndexForSplitBundle,
@@ -181,6 +188,8 @@ import type {
   SaveDescriptionsToKbPayload,
   WebviewToHostMessage,
 } from '@ccb/core/protocol';
+
+export { isNoisyWatchPath } from './noisyWatchPath';
 
 const FS_DEBOUNCE_MS = 150;
 const CONTENT_CONCURRENCY = 8;
@@ -637,6 +646,10 @@ export class ContextBuilderPanel {
 
   private isUnified(): boolean {
     return this.scopeId === MULTI_ROOT_SCOPE_ID && this.composite !== undefined;
+  }
+
+  private egressWorkspaceLabel(fallbackFolder: vscode.WorkspaceFolder): string {
+    return this.isUnified() ? this.session.folderName : fallbackFolder.name;
   }
 
   private sessionKey(): string {
@@ -1282,6 +1295,7 @@ export class ContextBuilderPanel {
   private async rescan(): Promise<boolean> {
     this.cacheStamp += 1;
     this.textCache.clear();
+    this.pathStamp.clear();
     try {
       if (this.composite !== undefined) {
         const scanned = await this.composite.scanCompositeTree({
@@ -1348,7 +1362,6 @@ export class ContextBuilderPanel {
     if (this.composite !== undefined) {
       invalidateRelatedFilesCache(this.workspaceCacheKey(), relative);
     }
-    this.invalidateText(relative);
     if (
       this.config.respectGitignore &&
       isNoisyWatchPath(relative) &&
@@ -1357,8 +1370,10 @@ export class ContextBuilderPanel {
         (file) => file.workspaceRelPath === relative,
       )
     ) {
+      this.textCache.delete(relative);
       return;
     }
+    this.invalidateText(relative);
     this.pending[kind].add(relative);
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
@@ -1372,23 +1387,35 @@ export class ContextBuilderPanel {
   private async anyCreatedDirectory(
     paths: readonly string[],
   ): Promise<boolean> {
-    for (const workspaceRelPath of paths) {
-      let uri: vscode.Uri;
-      try {
-        uri = this.access.toUri(workspaceRelPath);
-      } catch {
-        return true;
-      }
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        if ((stat.type & vscode.FileType.Directory) !== 0) {
-          return true;
-        }
-      } catch {
-        return true;
-      }
+    if (paths.length === 0) {
+      return false;
     }
-    return false;
+    let found = false;
+    await mapConcurrent(
+      paths,
+      CONTENT_CONCURRENCY,
+      async (workspaceRelPath) => {
+        if (found) {
+          return;
+        }
+        let uri: vscode.Uri;
+        try {
+          uri = this.access.toUri(workspaceRelPath);
+        } catch {
+          found = true;
+          return;
+        }
+        try {
+          const stat = await vscode.workspace.fs.stat(uri);
+          if ((stat.type & vscode.FileType.Directory) !== 0) {
+            found = true;
+          }
+        } catch {
+          found = true;
+        }
+      },
+    );
+    return found;
   }
 
   private flushChanges(): void {
@@ -1738,11 +1765,14 @@ export class ContextBuilderPanel {
   }
 
   private invalidateText(workspaceRelPath: string): void {
+    const wasCached = this.textCache.get(workspaceRelPath) !== undefined;
     this.textCache.delete(workspaceRelPath);
-    this.pathStamp.set(
-      workspaceRelPath,
-      (this.pathStamp.get(workspaceRelPath) ?? 0) + 1,
-    );
+    if (wasCached || this.readActive > 0) {
+      this.pathStamp.set(
+        workspaceRelPath,
+        (this.pathStamp.get(workspaceRelPath) ?? 0) + 1,
+      );
+    }
   }
 
   private async readSlices(
@@ -1878,6 +1908,11 @@ export class ContextBuilderPanel {
       }
       const anchors = item.anchors;
       const scan = scanLines(lines);
+      const redactor = redactorFor(config);
+      const rangeScan =
+        redactor === undefined
+          ? undefined
+          : scanFileForRangeRedaction(loaded.text, redactor);
       return {
         workspaceRelPath: path,
         totalLines,
@@ -1886,11 +1921,25 @@ export class ContextBuilderPanel {
           const anchor = anchors?.find(
             (entry) => entry.start === range.start && entry.end === range.end,
           )?.anchor;
+          const sliced = sliceLines(lines, range.start, range.end);
+          const masked =
+            redactor === undefined || rangeScan === undefined
+              ? { content: sliced }
+              : maskStraddlingRangeSlice(
+                  loaded.text,
+                  range.start,
+                  range.end,
+                  redactor,
+                  rangeScan,
+                );
           return {
             start: range.start,
             end: range.end,
-            content: sliceLines(lines, range.start, range.end),
+            content: masked.content,
             drift: evaluateRangeDrift(lines, range, anchor, scan),
+            ...(masked.redacted !== undefined
+              ? { redacted: masked.redacted }
+              : {}),
           };
         }),
       };
@@ -2332,7 +2381,7 @@ export class ContextBuilderPanel {
     }
     await vscode.workspace.fs.writeFile(target, Buffer.from(markdown, 'utf8'));
     recordEgress({
-      workspace: folder.name,
+      workspace: this.egressWorkspaceLabel(folder),
       action: 'save',
       format,
       files: stats.fileCount,
@@ -2396,10 +2445,12 @@ export class ContextBuilderPanel {
       this.scrubReplacementsForExport(payload.scrubReplacements),
     );
     const scrubField = scrubber === undefined ? {} : { scrubber };
+    const redactor = redactorFor(this.config);
     const folder = await this.folderForCrystallize();
     if (folder === undefined) {
       return;
     }
+    const workspaceLabel = this.egressWorkspaceLabel(folder);
     if (payload.kind === 'standalone') {
       const result = await crystallizeSnapshot(folder, {
         kind: 'standalone',
@@ -2408,6 +2459,7 @@ export class ContextBuilderPanel {
         title: payload.title,
         presetName: payload.presetName,
         snapshotsDir,
+        workspaceLabel,
         ...(payload.redactedMatchCount !== undefined
           ? { redactedMatchCount: payload.redactedMatchCount }
           : {}),
@@ -2450,12 +2502,15 @@ export class ContextBuilderPanel {
       taskInstructions,
       taskTemplateId,
       scrubber,
+      redactor,
     );
     const result = await crystallizeSnapshot(folder, {
       kind: 'split',
       bundle,
       presetName: payload.presetName,
       snapshotsDir,
+      workspaceLabel,
+      ...(redactor !== undefined ? { redactor } : {}),
       ...scrubField,
     });
     const totalBytes = result.writtenFiles.reduce(
@@ -2497,6 +2552,7 @@ export class ContextBuilderPanel {
     const scrubber = compileScrubber(
       this.scrubReplacementsForExport(payload.scrubReplacements),
     );
+    const redactor = redactorFor(this.config);
     const bundle = toSplitBundleResult(
       payload.parentTitle,
       payload.format,
@@ -2508,6 +2564,7 @@ export class ContextBuilderPanel {
       taskInstructions,
       taskTemplateId,
       scrubber,
+      redactor,
     );
     const folder = await this.folderForHostedOutput(
       'Select workspace folder for the split context export',
@@ -2517,6 +2574,9 @@ export class ContextBuilderPanel {
     }
     const exported = await batchExportSplitBundle(folder, bundle, {
       snapshotsDir: this.config.snapshots.directory,
+      workspaceLabel: this.egressWorkspaceLabel(folder),
+      ...(scrubber !== undefined ? { scrubber } : {}),
+      ...(redactor !== undefined ? { redactor } : {}),
     });
     if (exported.cancelled) {
       return;
@@ -2937,7 +2997,7 @@ export class ContextBuilderPanel {
   ): Promise<void> {
     await vscode.env.clipboard.writeText(markdown);
     recordEgress({
-      workspace: this.isUnified() ? this.session.folderName : this.folder.name,
+      workspace: this.egressWorkspaceLabel(this.folder),
       action: 'clipboard',
       format: this.session.snapshot.outputFormat ?? this.config.outputFormat,
       files: stats.fileCount,
@@ -3784,6 +3844,7 @@ function toSplitBundleResult(
   taskInstructions?: string,
   taskTemplateId?: string,
   scrubber?: ReturnType<typeof compileScrubber>,
+  redactor?: ReturnType<typeof redactorFor>,
 ): SplitBundleResult {
   const totalParts = parts.length;
   const bundleParts: SplitBundlePartResult[] = parts.map((part) => ({
@@ -3864,6 +3925,7 @@ function toSplitBundleResult(
           outputFormat,
         ),
       scrubber,
+      redactor,
     ).content;
   }
   return bundle;
@@ -4160,22 +4222,6 @@ function isGitignorePath(workspaceRelPath: string): boolean {
     workspaceRelPath === '.gitignore' ||
     workspaceRelPath.endsWith('/.gitignore')
   );
-}
-
-const NOISY_WATCH_SEGMENTS = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  '.next',
-  'out',
-  'build',
-  'coverage',
-]);
-
-function isNoisyWatchPath(workspaceRelPath: string): boolean {
-  return workspaceRelPath
-    .split('/')
-    .some((segment) => NOISY_WATCH_SEGMENTS.has(segment));
 }
 
 function parentRelDirOf(workspaceRelPath: string): string {

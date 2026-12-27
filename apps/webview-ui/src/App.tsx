@@ -1055,7 +1055,10 @@ export function App() {
           onSelectWorkspaceScope={api.setWorkspaceScope}
           kbSupported={state.kbSupported}
           knowledgeBases={state.knowledgeBases}
-          canSaveKbDescriptions={hasSavableKbDescriptions(drafts)}
+          canSaveKbDescriptions={hasSavableKbDescriptions(
+            drafts,
+            state.config.sensitiveFiles,
+          )}
           onApplyKbSummaries={(kbDir) => {
             api.requestKnowledgeBases();
             setKbModal({
@@ -1081,6 +1084,7 @@ export function App() {
             documentTitle={state.documentTitle}
             documentPreamble={state.documentPreamble}
             defaultDocumentTitle={state.config.documentTitle}
+            sensitiveFiles={state.config.sensitiveFiles}
             onClose={() => setKbModal(undefined)}
             onApply={(entries, addUnselected) => {
               dispatch({

@@ -16,19 +16,24 @@ import {
   KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
   KB_SCHEMA_VERSION,
+  compileKbDirGlobs,
   inferKbAnchorRoot,
   isStandardKbDir,
   kbEntryFilePath,
+  matchesKbDiscoveryGlobs,
   parseKbEntry,
   parseKbManifest,
   resolveKbWorkspacePath,
   serializeKbEntry,
   serializeKbManifest,
+  shouldSkipKbManifestDir,
   toKbTargetPath,
+  walkRootsForKbGlobs,
   type KbEntryDoc,
   type KbManifestDoc,
 } from '@ccb/core/knowledgeBase';
 import {
+  COMMON_SKIP_DIRS,
   comparePathSegments,
   fileBasename,
   isGitInternalPath,
@@ -41,27 +46,9 @@ import type {
 } from '@ccb/core/protocol';
 import { workspaceRelativeFromAbsolute } from './nodeWorkspaceFs';
 
-export const KB_SKIP_DIRS = new Set([
-  '.git',
-  '.nx',
-  'node_modules',
-  '.next',
-  '.nuxt',
-  '.svelte-kit',
-  '.turbo',
-  '.parcel-cache',
-  '.cache',
-  'dist',
-  'out',
-  'out-tsc',
-  'build',
-  'coverage',
-  'target',
-  'venv',
-  '.venv',
-  '__pycache__',
-  'vendor',
-]);
+export { matchesKbDiscoveryGlobs };
+
+export const KB_SKIP_DIRS = COMMON_SKIP_DIRS;
 
 const KB_READ_CONCURRENCY = 8;
 const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -162,53 +149,55 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
     async listManifestPaths(
       globs: readonly string[],
     ): Promise<readonly string[]> {
-      const matchers = compileDirGlobs(globs);
+      const matchers = compileKbDirGlobs(globs);
       if (matchers.length === 0) {
         return [];
       }
-      const startRoots = walkRootsForGlobs(globs);
+      const startRoots = walkRootsForKbGlobs(globs);
       const found = new Set<string>();
       const visitedDirs = new Set<string>();
+      const queue: string[] = [...startRoots];
 
-      const walk = async (relDir: string): Promise<void> => {
-        if (visitedDirs.has(relDir)) {
-          return;
-        }
-        visitedDirs.add(relDir);
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            if (visitedDirs.has(relDir)) {
+              return;
+            }
+            visitedDirs.add(relDir);
 
-        const absDir = toAbsolute(relDir);
-        let dirents;
-        try {
-          dirents = await readdir(absDir, { withFileTypes: true });
-        } catch (error) {
-          if (isNotFoundError(error) || isNotDirError(error)) {
-            return;
-          }
-          throw error;
-        }
+            const absDir = toAbsolute(relDir);
+            let dirents;
+            try {
+              dirents = await readdir(absDir, { withFileTypes: true });
+            } catch (error) {
+              if (isNotFoundError(error) || isNotDirError(error)) {
+                return;
+              }
+              throw error;
+            }
 
-        if (relDir !== '' && matchers.some((match) => match(relDir))) {
-          const manifestAbs = path.join(absDir, KB_MANIFEST_FILENAME);
-          if (await isRegularFile(manifestAbs)) {
-            found.add(`${relDir}/${KB_MANIFEST_FILENAME}`);
-          }
-        }
+            if (relDir !== '' && matchers.some((match) => match(relDir))) {
+              const manifestAbs = path.join(absDir, KB_MANIFEST_FILENAME);
+              if (await isRegularFile(manifestAbs)) {
+                found.add(`${relDir}/${KB_MANIFEST_FILENAME}`);
+              }
+            }
 
-        for (const dirent of dirents) {
-          if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
-            continue;
-          }
-          if (KB_SKIP_DIRS.has(dirent.name)) {
-            continue;
-          }
-          const childRel =
-            relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
-          await walk(childRel);
-        }
-      };
-
-      for (const startRoot of startRoots) {
-        await walk(startRoot);
+            for (const dirent of dirents) {
+              if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
+                continue;
+              }
+              const childRel =
+                relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
+              if (shouldSkipKbManifestDir(dirent.name, childRel, globs)) {
+                continue;
+              }
+              queue.push(childRel);
+            }
+          }),
+        );
       }
 
       return [...found].sort(comparePathSegments);
@@ -220,38 +209,45 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
         return [];
       }
       const found: string[] = [];
+      const queue: string[] = [cleanDir];
 
-      const walk = async (relDir: string): Promise<void> => {
-        let dirents;
-        try {
-          dirents = await readdir(toAbsolute(relDir), { withFileTypes: true });
-        } catch (error) {
-          if (isNotFoundError(error) || isNotDirError(error)) {
-            return;
-          }
-          throw error;
-        }
-
-        for (const dirent of dirents) {
-          if (dirent.isSymbolicLink()) {
-            continue;
-          }
-          const childRel =
-            relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
-          if (dirent.isDirectory()) {
-            if (KB_SKIP_DIRS.has(dirent.name)) {
-              continue;
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            let dirents;
+            try {
+              dirents = await readdir(toAbsolute(relDir), {
+                withFileTypes: true,
+              });
+            } catch (error) {
+              if (isNotFoundError(error) || isNotDirError(error)) {
+                return;
+              }
+              throw error;
             }
-            await walk(childRel);
-            continue;
-          }
-          if (dirent.isFile() && dirent.name.endsWith(KB_ENTRY_EXTENSION)) {
-            found.push(childRel);
-          }
-        }
-      };
 
-      await walk(cleanDir);
+            for (const dirent of dirents) {
+              if (dirent.isSymbolicLink()) {
+                continue;
+              }
+              const childRel =
+                relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
+              if (dirent.isDirectory()) {
+                if (KB_SKIP_DIRS.has(dirent.name)) {
+                  continue;
+                }
+                queue.push(childRel);
+                continue;
+              }
+              if (dirent.isFile() && dirent.name.endsWith(KB_ENTRY_EXTENSION)) {
+                found.push(childRel);
+              }
+            }
+          }),
+        );
+      }
+
       return found.sort(comparePathSegments);
     },
 
@@ -333,6 +329,10 @@ export function createKnowledgeBaseStore(
   let cachedByDir: Map<string, KnowledgeBaseSummary> | undefined;
   const dirtyDirs = new Set<string>();
   let needsFullRediscovery = true;
+  let invalidationSeq = 0;
+  let inflightDiscover:
+    | { globsKey: string; promise: Promise<KnowledgeBaseSummary[]> }
+    | undefined;
 
   function resolveSensitiveFiles(
     override?: Readonly<Record<string, string>>,
@@ -349,7 +349,12 @@ export function createKnowledgeBaseStore(
   async function evaluateTargetStatus(
     workspaceRelPath: string,
     entry: KbEntryDoc,
+    sensitiveFiles: Readonly<Record<string, string>>,
   ): Promise<{ status: KbEntryStatus; currentBytes?: number }> {
+    if (matchSensitiveFile(workspaceRelPath, sensitiveFiles) !== undefined) {
+      hashCache.delete(workspaceRelPath);
+      return { status: 'stale' };
+    }
     if (fs.stat !== undefined) {
       const stats = await fs.stat(workspaceRelPath);
       if (stats === undefined) {
@@ -445,6 +450,7 @@ export function createKnowledgeBaseStore(
       return undefined;
     }
 
+    const effectiveSensitiveFiles = resolveSensitiveFiles();
     const slug = fileBasename(kbDir) || 'default';
     const parsedManifest = parseKbManifest(decoder.decode(rawBytes), slug);
     let malformed = parsedManifest.malformed;
@@ -549,6 +555,7 @@ export function createKnowledgeBaseStore(
         const evaluated = await evaluateTargetStatus(
           candidate.workspaceRelPath,
           candidate.entry,
+          effectiveSensitiveFiles,
         );
         return {
           targetPath: candidate.entry.targetPath,
@@ -619,6 +626,7 @@ export function createKnowledgeBaseStore(
   }
 
   function invalidate(changedRelPath?: string): void {
+    invalidationSeq += 1;
     if (changedRelPath === undefined) {
       needsFullRediscovery = true;
       dirtyDirs.clear();
@@ -677,19 +685,27 @@ export function createKnowledgeBaseStore(
     }
   }
 
-  return {
-    invalidate,
+  const DISCOVER_PASS_LIMIT = 32;
 
-    async discover(globs?: readonly string[]): Promise<KnowledgeBaseSummary[]> {
-      const effectiveGlobs =
-        globs !== undefined && globs.length > 0 ? globs : defaultGlobs;
-      const globsKey = effectiveGlobs.join('\0');
-
+  async function runDiscover(
+    effectiveGlobs: readonly string[],
+    globsKey: string,
+  ): Promise<KnowledgeBaseSummary[]> {
+    let passes = 0;
+    while (
+      passes < DISCOVER_PASS_LIMIT &&
+      (cachedByDir === undefined ||
+        cachedGlobsKey !== globsKey ||
+        needsFullRediscovery ||
+        dirtyDirs.size > 0)
+    ) {
+      passes += 1;
       if (
         cachedByDir === undefined ||
         cachedGlobsKey !== globsKey ||
         needsFullRediscovery
       ) {
+        const seqBefore = invalidationSeq;
         const manifestPaths = await fs.listManifestPaths(effectiveGlobs);
         const loaded = await mapConcurrent(
           manifestPaths,
@@ -705,32 +721,72 @@ export function createKnowledgeBaseStore(
         }
         cachedByDir = nextByDir;
         cachedGlobsKey = globsKey;
-        needsFullRediscovery = false;
-        dirtyDirs.clear();
-        return sortedCachedResults();
+        if (invalidationSeq === seqBefore) {
+          needsFullRediscovery = false;
+          dirtyDirs.clear();
+        } else {
+          needsFullRediscovery = true;
+        }
+        continue;
       }
 
-      if (dirtyDirs.size > 0) {
-        const toReload = [...dirtyDirs];
-        dirtyDirs.clear();
-        const reloaded = await mapConcurrent(
-          toReload,
-          KB_READ_CONCURRENCY,
-          async (kbDir) => ({
-            kbDir,
-            kb: await loadFromManifest(`${kbDir}/${KB_MANIFEST_FILENAME}`),
-          }),
-        );
-        for (const item of reloaded) {
-          if (item.kb === undefined) {
-            cachedByDir.delete(item.kbDir);
-          } else {
-            cachedByDir.set(item.kbDir, item.kb);
-          }
+      const batch = [...dirtyDirs];
+      const dirSeqBefore = invalidationSeq;
+      const reloaded = await mapConcurrent(
+        batch,
+        KB_READ_CONCURRENCY,
+        async (kbDir) => ({
+          kbDir,
+          kb: await loadFromManifest(`${kbDir}/${KB_MANIFEST_FILENAME}`),
+        }),
+      );
+      if (cachedByDir === undefined) {
+        needsFullRediscovery = true;
+        continue;
+      }
+      for (const item of reloaded) {
+        if (item.kb === undefined) {
+          cachedByDir.delete(item.kbDir);
+        } else {
+          cachedByDir.set(item.kbDir, item.kb);
         }
       }
+      if (invalidationSeq === dirSeqBefore) {
+        for (const dir of batch) {
+          dirtyDirs.delete(dir);
+        }
+      } else {
+        needsFullRediscovery = true;
+      }
+    }
 
-      return sortedCachedResults();
+    return sortedCachedResults();
+  }
+
+  return {
+    invalidate,
+
+    async discover(globs?: readonly string[]): Promise<KnowledgeBaseSummary[]> {
+      const effectiveGlobs =
+        globs !== undefined && globs.length > 0 ? globs : defaultGlobs;
+      const globsKey = effectiveGlobs.join('\0');
+
+      if (
+        inflightDiscover !== undefined &&
+        inflightDiscover.globsKey === globsKey
+      ) {
+        return inflightDiscover.promise;
+      }
+
+      const promise = runDiscover(effectiveGlobs, globsKey);
+      inflightDiscover = { globsKey, promise };
+      try {
+        return await promise;
+      } finally {
+        if (inflightDiscover?.promise === promise) {
+          inflightDiscover = undefined;
+        }
+      }
     },
 
     async get(kbDir: string): Promise<KnowledgeBaseSummary | undefined> {
@@ -742,6 +798,9 @@ export function createKnowledgeBaseStore(
       ) {
         return undefined;
       }
+      if (inflightDiscover !== undefined) {
+        await inflightDiscover.promise;
+      }
       if (
         cachedByDir !== undefined &&
         !needsFullRediscovery &&
@@ -750,10 +809,15 @@ export function createKnowledgeBaseStore(
       ) {
         return cachedByDir.get(cleanDir);
       }
+      const seqBefore = invalidationSeq;
       const loaded = await loadFromManifest(
         `${cleanDir}/${KB_MANIFEST_FILENAME}`,
       );
-      if (cachedByDir !== undefined && !needsFullRediscovery) {
+      if (
+        cachedByDir !== undefined &&
+        !needsFullRediscovery &&
+        invalidationSeq === seqBefore
+      ) {
         if (loaded === undefined) {
           cachedByDir.delete(cleanDir);
         } else if (cachedByDir.has(cleanDir)) {
@@ -947,6 +1011,7 @@ export function createKnowledgeBaseStore(
           );
         }
 
+        invalidationSeq += 1;
         if (cachedByDir !== undefined) {
           if (cachedByDir.has(kbDir)) {
             cachedByDir.set(kbDir, knowledgeBase);
@@ -954,6 +1019,9 @@ export function createKnowledgeBaseStore(
             needsFullRediscovery = true;
           }
           dirtyDirs.delete(kbDir);
+        }
+        if (inflightDiscover !== undefined) {
+          needsFullRediscovery = true;
         }
 
         return {
@@ -967,119 +1035,6 @@ export function createKnowledgeBaseStore(
       });
     },
   };
-}
-
-/** Return true when `kbDir` matches at least one configured Knowledge Base discovery glob. */
-export function matchesKbDiscoveryGlobs(
-  kbDir: string,
-  globs: readonly string[] = DEFAULT_KB_DISCOVERY_GLOBS,
-): boolean {
-  const normalized = toWorkspaceRelative(kbDir);
-  if (
-    normalized === undefined ||
-    normalized === '' ||
-    isGitInternalPath(normalized)
-  ) {
-    return false;
-  }
-  const effectiveGlobs =
-    globs.length > 0 ? globs : [...DEFAULT_KB_DISCOVERY_GLOBS];
-  const matchers = compileDirGlobs(effectiveGlobs);
-  return matchers.some((match) => match(normalized));
-}
-
-function compileDirGlobs(
-  globs: readonly string[],
-): ((relDir: string) => boolean)[] {
-  const matchers: ((relDir: string) => boolean)[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const regex = globToRegExp(normalized);
-    matchers.push((relDir) => regex.test(relDir));
-  }
-  return matchers;
-}
-
-function walkRootsForGlobs(globs: readonly string[]): string[] {
-  const prefixes: string[] = [];
-  for (const rawGlob of globs) {
-    const normalized = toWorkspaceRelative(rawGlob.trim());
-    if (
-      normalized === undefined ||
-      normalized === '' ||
-      isGitInternalPath(normalized)
-    ) {
-      continue;
-    }
-    const segments = normalized.split('/');
-    const literal: string[] = [];
-    for (const seg of segments) {
-      if (seg.includes('*') || seg.includes('?')) {
-        break;
-      }
-      literal.push(seg);
-    }
-    prefixes.push(literal.join('/'));
-  }
-  if (prefixes.length === 0 || prefixes.includes('')) {
-    return [''];
-  }
-  // Remove redundant child prefixes covered by a parent prefix.
-  const sorted = [...new Set(prefixes)].sort(comparePathSegments);
-  const minimal: string[] = [];
-  for (const prefix of sorted) {
-    if (
-      minimal.some(
-        (parent) => prefix === parent || prefix.startsWith(`${parent}/`),
-      )
-    ) {
-      continue;
-    }
-    minimal.push(prefix);
-  }
-  return minimal;
-}
-
-function globToRegExp(pattern: string): RegExp {
-  let out = '^';
-  let i = 0;
-  while (i < pattern.length) {
-    if (pattern.startsWith('**/', i)) {
-      out += '(?:.+/)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
-      out += '(?:/.*)?';
-      i += 3;
-      continue;
-    }
-    if (pattern.startsWith('**', i)) {
-      out += '.*';
-      i += 2;
-      continue;
-    }
-    const ch = pattern[i] ?? '';
-    if (ch === '*') {
-      out += '[^/]*';
-    } else if (ch === '?') {
-      out += '[^/]';
-    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
-      out += `\\${ch}`;
-    } else {
-      out += ch;
-    }
-    i += 1;
-  }
-  out += '$';
-  return new RegExp(out);
 }
 
 function isNotFoundError(error: unknown): boolean {

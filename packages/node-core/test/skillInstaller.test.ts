@@ -331,7 +331,19 @@ describe('skillTemplates & skillInstaller', () => {
       true,
     );
     expect(
+      isCursorHost({ hasCursorMcpApi: false, appName: 'Grok Build' }),
+    ).toBe(true);
+    expect(
+      isCursorHost({
+        hasCursorMcpApi: false,
+        appName: 'grok-build-insiders',
+      }),
+    ).toBe(true);
+    expect(
       isCursorHost({ hasCursorMcpApi: false, appName: 'Visual Studio Code' }),
     ).toBe(false);
+    expect(isCursorHost({ hasCursorMcpApi: false, appName: 'Windsurf' })).toBe(
+      false,
+    );
   });
 });

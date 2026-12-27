@@ -1,15 +1,22 @@
 import * as vscode from 'vscode';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
 import {
+  KB_ENTRY_EXTENSION,
   KB_MANIFEST_FILENAME,
   KB_MULTI_ROOT_MESSAGE,
+  resolveKbDirForArtifactPath,
 } from '@ccb/core/knowledgeBase';
-import { isGitInternalPath, toWorkspaceRelative } from '@ccb/core/paths';
+import {
+  fileDirname,
+  isGitInternalPath,
+  toWorkspaceRelative,
+} from '@ccb/core/paths';
 import type {
   KnowledgeBaseSummary,
   SessionSyncFile,
   SessionSyncPayload,
 } from '@ccb/core/protocol';
+import type { KnowledgeBaseStore } from '@ccb/node-core/knowledgeBaseStore';
 import { readExtensionConfig } from './extensionConfig';
 import {
   isSensitiveSessionFile,
@@ -323,7 +330,7 @@ async function resolveKbTarget(
   }
   const store = createFolderKnowledgeBaseStore(folder);
 
-  const kbDir = kbDirFromTarget(folder, target);
+  const kbDir = await kbDirFromTarget(folder, store, target);
   if (kbDir !== undefined) {
     const kb = await store.get(kbDir);
     if (kb === undefined) {
@@ -335,7 +342,9 @@ async function resolveKbTarget(
     return { folder, kb };
   }
 
-  const discovered = await store.discover();
+  const discovered = await store.discover(
+    readExtensionConfig().knowledgeBases.globs,
+  );
   if (discovered.length === 0) {
     void vscode.window.showInformationMessage(
       'No Knowledge Bases found (.ccb/kb/).',
@@ -357,15 +366,16 @@ async function resolveKbTarget(
   return picked === undefined ? undefined : { folder, kb: picked.kb };
 }
 
-function kbDirFromTarget(
+async function kbDirFromTarget(
   folder: vscode.WorkspaceFolder,
+  store: KnowledgeBaseStore,
   target: KbCommandTarget,
-): string | undefined {
+): Promise<string | undefined> {
   if (target === undefined) {
     return undefined;
   }
   if (target instanceof vscode.Uri) {
-    return kbDirFromUri(folder, target);
+    return kbDirFromUri(folder, store, target);
   }
   if ('kind' in target && target.kind === 'kb-root') {
     return target.kbDir;
@@ -377,15 +387,16 @@ function kbDirFromTarget(
     return toWorkspaceRelative(target.kbDir);
   }
   if ('uri' in target && target.uri instanceof vscode.Uri) {
-    return kbDirFromUri(folder, target.uri);
+    return kbDirFromUri(folder, store, target.uri);
   }
   return undefined;
 }
 
-function kbDirFromUri(
+async function kbDirFromUri(
   folder: vscode.WorkspaceFolder,
+  store: KnowledgeBaseStore,
   uri: vscode.Uri,
-): string | undefined {
+): Promise<string | undefined> {
   const fromManifest = kbDirFromManifestUri(folder, uri);
   if (fromManifest !== undefined) {
     return fromManifest;
@@ -394,13 +405,38 @@ function kbDirFromUri(
   if (relative === undefined || relative === '') {
     return undefined;
   }
-  if (relative.endsWith('.kb.md')) {
-    const match = /^((?:.+?\/)?\.ccb\/kb\/[^/]+)\//.exec(relative);
-    if (match?.[1] !== undefined) {
-      return match[1];
-    }
+  if (!relative.endsWith(KB_ENTRY_EXTENSION)) {
+    return undefined;
   }
-  return undefined;
+
+  const discovered = await store.discover(
+    readExtensionConfig().knowledgeBases.globs,
+  );
+  const owned = discovered.find((kb) =>
+    kb.entries.some((entry) => entry.artifactRelPath === relative),
+  );
+  if (owned !== undefined) {
+    return owned.kbDir;
+  }
+  const fromDiscovered = resolveKbDirForArtifactPath(
+    relative,
+    discovered.map((kb) => kb.kbDir),
+  );
+  if (fromDiscovered !== undefined) {
+    return fromDiscovered;
+  }
+
+  let candidateDir = fileDirname(relative);
+  while (candidateDir !== '') {
+    const kb = await store.get(candidateDir);
+    if (kb !== undefined) {
+      return kb.kbDir;
+    }
+    candidateDir = fileDirname(candidateDir);
+  }
+
+  const match = /^((?:.+?\/)?\.ccb\/kb\/[^/]+)\//.exec(relative);
+  return match?.[1];
 }
 
 function entryPathFromTarget(

@@ -16,6 +16,7 @@ import {
 } from '@ccb/node-core/splitBundler';
 import type { OutputFormat } from '@ccb/core/types';
 import { scrubLabel, type CompiledScrubber } from '@ccb/core/nameScrubber';
+import type { CompiledRedactor } from '@ccb/core/secretRedactor';
 import { estimateTokens } from '@ccb/core/tokenEstimator';
 import { recordEgress } from './egressLogger';
 import { readHeadCommitInfo } from './gitIntegration';
@@ -35,6 +36,8 @@ export interface CrystallizeStandaloneInput {
   scrubber?: CompiledScrubber;
   /** Secret matches already applied to `content`. Omitted counts as zero. */
   redactedMatchCount?: number;
+  /** Override workspace label recorded in the egress audit log (e.g. "All Workspaces (2)"). Defaults to folder.name. */
+  workspaceLabel?: string;
 }
 
 export interface CrystallizeSplitInput {
@@ -45,6 +48,10 @@ export interface CrystallizeSplitInput {
   now?: Date;
   /** Applied to the snapshot folder, part filenames, and metadata header when scrubbing is active. */
   scrubber?: CompiledScrubber;
+  /** Applied to regenerated `00-index` prose before scrubbing. */
+  redactor?: CompiledRedactor;
+  /** Override workspace label recorded in the egress audit log (e.g. "All Workspaces (2)"). Defaults to folder.name. */
+  workspaceLabel?: string;
 }
 
 export type CrystallizeInput =
@@ -113,7 +120,7 @@ export async function crystallizeSnapshot(
     const tokens = estimateTokens(stamped);
     await vscode.workspace.fs.writeFile(targetUri, bytes);
     recordEgress({
-      workspace: folder.name,
+      workspace: input.workspaceLabel ?? folder.name,
       action: 'snapshot',
       format: input.format,
       files: 1,
@@ -146,6 +153,7 @@ export async function crystallizeSnapshot(
 
   const writtenFiles: WrittenExportFile[] = [];
   const writtenText: string[] = [];
+  let indexRedactedMatchCount = 0;
   const okParts = input.bundle.parts.filter(
     (part) => part.ok && part.markdown !== undefined,
   );
@@ -167,7 +175,9 @@ export async function crystallizeSnapshot(
       (partIndex, partId) =>
         splitSnapshotPartFileName(partIndex, partId, input.bundle.outputFormat),
       scrubber,
+      input.redactor,
     );
+    indexRedactedMatchCount = indexRendered.redactedMatchCount ?? 0;
     const indexUri = vscode.Uri.joinPath(folderUri, indexFileName);
     const stampedIndex = stampSnapshotContent(
       indexRendered.content,
@@ -210,7 +220,7 @@ export async function crystallizeSnapshot(
 
   const totalBytes = writtenFiles.reduce((sum, file) => sum + file.bytes, 0);
   recordEgress({
-    workspace: folder.name,
+    workspace: input.workspaceLabel ?? folder.name,
     action: 'snapshot',
     format: input.bundle.outputFormat,
     files: input.bundle.totalFileCount,
@@ -220,7 +230,8 @@ export async function crystallizeSnapshot(
       0,
     ),
     content: writtenText.join('\n'),
-    redactedMatchCount: input.bundle.totalRedactedMatchCount,
+    redactedMatchCount:
+      input.bundle.totalRedactedMatchCount + indexRedactedMatchCount,
   });
 
   return { metadata, writtenFiles };
@@ -229,7 +240,14 @@ export async function crystallizeSnapshot(
 export async function batchExportSplitBundle(
   folder: vscode.WorkspaceFolder,
   bundle: SplitBundleResult,
-  options: { defaultDirectoryUri?: vscode.Uri; snapshotsDir?: string } = {},
+  options: {
+    defaultDirectoryUri?: vscode.Uri;
+    snapshotsDir?: string;
+    scrubber?: CompiledScrubber;
+    redactor?: CompiledRedactor;
+    /** Override workspace label recorded in the egress audit log (e.g. "All Workspaces (2)"). Defaults to folder.name. */
+    workspaceLabel?: string;
+  } = {},
 ): Promise<BatchExportResult> {
   const defaultUri =
     options.defaultDirectoryUri ??
@@ -278,6 +296,8 @@ export async function batchExportSplitBundle(
             )
           );
         },
+        options.scrubber,
+        options.redactor,
       ).content;
     planned.push({
       fileName: indexFileName,
@@ -336,7 +356,7 @@ export async function batchExportSplitBundle(
 
   const totalBytes = writtenFiles.reduce((sum, file) => sum + file.bytes, 0);
   recordEgress({
-    workspace: folder.name,
+    workspace: options.workspaceLabel ?? folder.name,
     action: 'batch-export',
     format: bundle.outputFormat,
     files: bundle.totalFileCount,

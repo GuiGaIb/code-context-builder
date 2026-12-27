@@ -604,7 +604,7 @@ async function collectWorkspacePreviewPaths(): Promise<WorkspacePreviewPaths> {
     return extractPreviewPaths(tree, knownAliases);
   }
 
-  const folder = folders[0]!; // test comment
+  const folder = folders[0]!;
   const existing = getBuilderSession(workspaceFolderKey(folder.uri));
   const tree =
     existing !== undefined

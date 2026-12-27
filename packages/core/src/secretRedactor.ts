@@ -1,5 +1,11 @@
+import { normalizeLineEndings, sliceLines, splitLines } from './fileInspector';
 import type { RedactStrictness } from './protocol';
-import { MAX_REDACTION_OCCURRENCES, type RedactionOccurrence } from './types';
+import {
+  MAX_REDACTION_OCCURRENCES,
+  type ParsedRange,
+  type RedactionOccurrence,
+  type SelectedFile,
+} from './types';
 
 export type { RedactStrictness };
 
@@ -22,6 +28,51 @@ export interface CompiledRedactor {
   readonly invalidPatterns: readonly string[];
   redact(text: string): RedactResult;
 }
+
+/** One multi-line secret located in original 1-based file coordinates. */
+export interface MultilineSecretMatch {
+  startLine: number;
+  endLine: number;
+  rule: string;
+  maskedPreview: string;
+}
+
+/** Host- or renderer-supplied redaction already applied to a pre-sliced range. */
+export interface RangeSliceRedaction {
+  matchCount: number;
+  occurrences: readonly RedactionOccurrence[];
+}
+
+export interface RangeRedactInput {
+  /** Full LF-normalized file text when available (`undefined` only for > hard-limit pre-sliced files). */
+  fullText?: string;
+  /** Pre-sliced lines array for `fullText` (optional optimization so multi-range files split lines once). */
+  fullLines?: readonly string[];
+  /** Fallback pre-sliced content for `[start, end]` when `fullText` is unavailable. */
+  sliceText?: string;
+  /** 1-based inclusive start line in the original file. */
+  start: number;
+  /** 1-based inclusive end line in the original file. */
+  end: number;
+  /** Host metadata when a hard-limit slice already masked a straddling multi-line secret. */
+  preRedacted?: RangeSliceRedaction;
+}
+
+/** File-level multi-line scan reused across every range of the same file. */
+export interface FileRangeScan {
+  fullText: string;
+  fullLines: readonly string[];
+  matches: readonly MultilineSecretMatch[];
+}
+
+interface RedactorInternals {
+  enabled: boolean;
+  steps: readonly PatternStep[];
+  redact(text: string, skipMultiline: boolean): RedactResult;
+  findMultilineMatches(text: string): readonly MultilineSecretMatch[];
+}
+
+const redactorInternals = new WeakMap<CompiledRedactor, RedactorInternals>();
 
 interface PatternSource {
   regex: RegExp;
@@ -338,37 +389,188 @@ export function compileRedactor(options: RedactOptions): CompiledRedactor {
     }
   }
 
-  return {
+  const redactInternal = (
+    text: string,
+    skipMultiline: boolean,
+  ): RedactResult => {
+    if (!enabled) {
+      return EMPTY_RESULT(text);
+    }
+    let current = text;
+    let matchCount = 0;
+    const occurrences: RedactionOccurrence[] = [];
+    let toOriginal = identityLine;
+    const started = Date.now();
+    for (const step of steps) {
+      if (
+        step.rule === 'Custom Pattern' &&
+        Date.now() - started >= CUSTOM_PATTERN_BUDGET_MS
+      ) {
+        continue;
+      }
+      const applied = applyPattern(
+        current,
+        step,
+        occurrences,
+        steps,
+        toOriginal,
+        step.rule === 'Custom Pattern' ? started : undefined,
+        skipMultiline,
+      );
+      current = applied.text;
+      matchCount += applied.count;
+      toOriginal = applied.toOriginal;
+    }
+    return { text: current, matchCount, occurrences };
+  };
+
+  const compiled: CompiledRedactor = {
     invalidPatterns,
     redact(text: string): RedactResult {
+      return redactInternal(text, false);
+    },
+  };
+  redactorInternals.set(compiled, {
+    enabled,
+    steps,
+    redact: redactInternal,
+    findMultilineMatches(text: string): readonly MultilineSecretMatch[] {
       if (!enabled) {
-        return EMPTY_RESULT(text);
+        return [];
       }
-      let current = text;
-      let matchCount = 0;
-      const occurrences: RedactionOccurrence[] = [];
-      let toOriginal = identityLine;
-      const started = Date.now();
-      for (const step of steps) {
-        if (
-          step.rule === 'Custom Pattern' &&
-          Date.now() - started >= CUSTOM_PATTERN_BUDGET_MS
-        ) {
-          continue;
-        }
-        const applied = applyPattern(
-          current,
-          step,
-          occurrences,
-          steps,
-          toOriginal,
-          step.rule === 'Custom Pattern' ? started : undefined,
-        );
-        current = applied.text;
-        matchCount += applied.count;
-        toOriginal = applied.toOriginal;
-      }
-      return { text: current, matchCount, occurrences };
+      return scanMultilineMatches(text, steps, compiled);
+    },
+  });
+  return compiled;
+}
+
+/** Locate multi-line secret matches in original file coordinates. */
+export function findMultilineMatches(
+  text: string,
+  redactor: CompiledRedactor | undefined,
+): readonly MultilineSecretMatch[] {
+  if (redactor === undefined) {
+    return [];
+  }
+  return redactorInternals.get(redactor)?.findMultilineMatches(text) ?? [];
+}
+
+/** Precompute line splits and multi-line matches once per file. */
+export function scanFileForRangeRedaction(
+  fullText: string,
+  redactor: CompiledRedactor | undefined,
+): FileRangeScan {
+  return {
+    fullText,
+    fullLines: splitLines(fullText),
+    matches: findMultilineMatches(fullText, redactor),
+  };
+}
+
+/**
+ * Redact a 1-based inclusive line span without shifting later ranges.
+ * Prefers `fullText` so multi-line secrets that straddle the span still match.
+ */
+export function redactRangeSpan(
+  redactor: CompiledRedactor | undefined,
+  input: RangeRedactInput,
+  scan?: FileRangeScan,
+): RedactResult {
+  const start = input.start;
+  const end = input.end;
+  const fullText = scan?.fullText ?? input.fullText;
+  if (redactor === undefined) {
+    const text =
+      fullText !== undefined && fullText.length > 0
+        ? sliceLines(scan?.fullLines ?? splitLines(fullText), start, end)
+        : (input.sliceText ?? '');
+    return EMPTY_RESULT(normalizeLineEndings(text));
+  }
+  if (fullText !== undefined && fullText.length > 0) {
+    const fileScan = scan ?? scanFileForRangeRedaction(fullText, redactor);
+    return redactRangeFromFullText(redactor, fileScan, start, end);
+  }
+  const sliceText = normalizeLineEndings(input.sliceText ?? '');
+  const redacted = redactor.redact(sliceText);
+  return mergePreRedacted(redacted, input.preRedacted, start);
+}
+
+/**
+ * Shared Markdown/XML range body: span-aware when full file text is present,
+ * otherwise redact the pre-sliced range and merge any host straddling metadata.
+ */
+export function redactSelectedRange(
+  file: SelectedFile,
+  range: ParsedRange,
+  redactor: CompiledRedactor | undefined,
+  scan: FileRangeScan | undefined,
+): RedactResult {
+  const fullText = file.content;
+  if (fullText.length > 0) {
+    return redactRangeSpan(
+      redactor,
+      {
+        fullText,
+        fullLines: scan?.fullLines,
+        start: range.start,
+        end: range.end,
+      },
+      scan,
+    );
+  }
+  return redactRangeSpan(redactor, {
+    sliceText: range.content ?? '',
+    start: range.start,
+    end: range.end,
+    ...(range.redacted !== undefined ? { preRedacted: range.redacted } : {}),
+  });
+}
+
+/**
+ * Mask multi-line secrets that straddle a host-sliced range.
+ * Fully contained matches stay intact so the worker redactor can count them.
+ */
+export function maskStraddlingRangeSlice(
+  fullText: string,
+  start: number,
+  end: number,
+  redactor: CompiledRedactor,
+  scan?: FileRangeScan,
+): { content: string; redacted?: RangeSliceRedaction } {
+  const fileScan = scan ?? scanFileForRangeRedaction(fullText, redactor);
+  const slice = sliceLines(fileScan.fullLines, start, end);
+  const straddling = fileScan.matches.filter(
+    (match) =>
+      match.startLine <= end &&
+      match.endLine >= start &&
+      (match.startLine < start || match.endLine > end),
+  );
+  if (straddling.length === 0) {
+    return { content: slice };
+  }
+  const masked = applyMultilineMasks(
+    fileScan.fullLines,
+    start,
+    end,
+    straddling,
+    true,
+  );
+  const occurrences: RedactionOccurrence[] = [];
+  for (const match of straddling) {
+    if (occurrences.length >= MAX_REDACTION_OCCURRENCES) {
+      break;
+    }
+    occurrences.push({
+      line: Math.max(start, match.startLine),
+      rule: match.rule,
+      maskedPreview: match.maskedPreview,
+    });
+  }
+  return {
+    content: masked.lines.join('\n'),
+    redacted: {
+      matchCount: straddling.length,
+      occurrences,
     },
   };
 }
@@ -433,6 +635,7 @@ function applyPattern(
   steps: readonly PatternStep[],
   toOriginal: LineMapper,
   customStarted?: number,
+  skipMultiline = false,
 ): { text: string; count: number; toOriginal: LineMapper } {
   const regex = step.regex;
   regex.lastIndex = 0;
@@ -461,6 +664,12 @@ function applyPattern(
         break;
       }
       regex.lastIndex = next;
+      continue;
+    }
+    if (skipMultiline && token.includes('\n')) {
+      if (regex.lastIndex <= index) {
+        regex.lastIndex = index + token.length;
+      }
       continue;
     }
     line = advanceLine(text, scanned, index, line);
@@ -685,4 +894,334 @@ function scrubSecrets(preview: string, fragments: readonly string[]): string {
     }
   }
   return out;
+}
+
+function scanMultilineMatches(
+  text: string,
+  steps: readonly PatternStep[],
+  redactor: CompiledRedactor,
+): MultilineSecretMatch[] {
+  const matches: MultilineSecretMatch[] = [];
+  const started = Date.now();
+  for (const step of steps) {
+    if (
+      step.rule === 'Custom Pattern' &&
+      Date.now() - started >= CUSTOM_PATTERN_BUDGET_MS
+    ) {
+      continue;
+    }
+    const regex = step.previewRegex;
+    regex.lastIndex = 0;
+    while (regex.lastIndex <= text.length) {
+      if (
+        step.rule === 'Custom Pattern' &&
+        Date.now() - started >= CUSTOM_PATTERN_BUDGET_MS
+      ) {
+        break;
+      }
+      const match = regex.exec(text);
+      if (match === null) {
+        break;
+      }
+      const token = match[0];
+      const index = match.index;
+      if (token.length === 0) {
+        const next = index + 1;
+        if (next > text.length) {
+          break;
+        }
+        regex.lastIndex = next;
+        continue;
+      }
+      if (!token.includes('\n')) {
+        continue;
+      }
+      const startLine = lineNumberAt(text, index);
+      const endLine = lineNumberAt(text, index + token.length - 1);
+      if (endLine < startLine + 1) {
+        continue;
+      }
+      const preview =
+        redactor.redact(token).occurrences[0]?.maskedPreview ?? '<REDACTED>';
+      matches.push({
+        startLine,
+        endLine,
+        rule: step.rule,
+        maskedPreview: preview,
+      });
+      if (regex.lastIndex <= index) {
+        regex.lastIndex = index + token.length;
+      }
+    }
+  }
+  matches.sort(
+    (left, right) =>
+      left.startLine - right.startLine || left.endLine - right.endLine,
+  );
+  return mergeOverlappingMultilineMatches(matches);
+}
+
+/**
+ * Coalesce overlapping or line-sharing multi-line matches so range masking
+ * walks a single span and never rewinds the line cursor.
+ */
+function mergeOverlappingMultilineMatches(
+  matches: readonly MultilineSecretMatch[],
+): MultilineSecretMatch[] {
+  if (matches.length === 0) {
+    return [];
+  }
+  const merged: MultilineSecretMatch[] = [];
+  let prev: MultilineSecretMatch = { ...matches[0]! };
+  for (let i = 1; i < matches.length; i += 1) {
+    const match = matches[i]!;
+    if (match.startLine > prev.endLine) {
+      merged.push(prev);
+      prev = { ...match };
+      continue;
+    }
+    if (match.endLine <= prev.endLine) {
+      continue;
+    }
+    prev.endLine = match.endLine;
+    prev.rule =
+      prev.rule === 'PEM Private Key' && match.rule === 'PEM Private Key'
+        ? 'PEM Private Key'
+        : prev.rule !== 'PEM Private Key'
+          ? prev.rule
+          : match.rule;
+  }
+  merged.push(prev);
+  return merged;
+}
+
+function redactRangeFromFullText(
+  redactor: CompiledRedactor,
+  scan: FileRangeScan,
+  start: number,
+  end: number,
+): RedactResult {
+  const intersecting = scan.matches.filter(
+    (match) => match.startLine <= end && match.endLine >= start,
+  );
+  const preserved = applyMultilineMasks(
+    scan.fullLines,
+    start,
+    end,
+    intersecting,
+    false,
+  );
+  const internals = redactorInternals.get(redactor);
+  const local =
+    internals === undefined
+      ? redactor.redact(preserved.lines.join('\n'))
+      : internals.redact(preserved.lines.join('\n'), true);
+  const collapsed = collapseMultilineMasks(
+    splitLines(local.text),
+    start,
+    end,
+    intersecting,
+  );
+  const occurrences: RedactionOccurrence[] = [];
+  let matchCount = 0;
+  for (const match of intersecting) {
+    matchCount += 1;
+    if (occurrences.length < MAX_REDACTION_OCCURRENCES) {
+      occurrences.push({
+        line: Math.max(start, match.startLine),
+        rule: match.rule,
+        maskedPreview: match.maskedPreview,
+      });
+    }
+  }
+  matchCount += local.matchCount;
+  appendOccurrences(
+    occurrences,
+    local.occurrences.map((item) => ({
+      ...item,
+      line: item.line + start - 1,
+    })),
+  );
+  return {
+    text: collapsed.join('\n'),
+    matchCount,
+    occurrences,
+  };
+}
+
+function mergePreRedacted(
+  redacted: RedactResult,
+  preRedacted: RangeSliceRedaction | undefined,
+  start: number,
+): RedactResult {
+  if (preRedacted === undefined || preRedacted.matchCount === 0) {
+    return {
+      text: redacted.text,
+      matchCount: redacted.matchCount,
+      occurrences: redacted.occurrences.map((item) => ({
+        ...item,
+        line: item.line + start - 1,
+      })),
+    };
+  }
+  const occurrences: RedactionOccurrence[] = [];
+  appendOccurrences(occurrences, preRedacted.occurrences);
+  appendOccurrences(
+    occurrences,
+    redacted.occurrences.map((item) => ({
+      ...item,
+      line: item.line + start - 1,
+    })),
+  );
+  return {
+    text: redacted.text,
+    matchCount: preRedacted.matchCount + redacted.matchCount,
+    occurrences,
+  };
+}
+
+function applyMultilineMasks(
+  fullLines: readonly string[],
+  start: number,
+  end: number,
+  matches: readonly MultilineSecretMatch[],
+  collapse: boolean,
+): { lines: string[] } {
+  const lines: string[] = [];
+  let line = start;
+  while (line <= end) {
+    const match = matchCoveringLine(matches, line);
+    if (match === undefined) {
+      lines.push(fullLines[line - 1] ?? '');
+      line += 1;
+      continue;
+    }
+    const overlapStart = Math.max(line, match.startLine);
+    const overlapEnd = Math.min(end, match.endLine);
+    if (collapse) {
+      lines.push(
+        ...collapsedReplacement(fullLines, match, overlapStart, overlapEnd),
+      );
+    } else {
+      lines.push(
+        ...linePreservingReplacement(
+          fullLines,
+          match,
+          overlapStart,
+          overlapEnd,
+        ),
+      );
+    }
+    line = overlapEnd + 1;
+  }
+  return { lines };
+}
+
+function collapseMultilineMasks(
+  redactedSliceLines: readonly string[],
+  start: number,
+  end: number,
+  matches: readonly MultilineSecretMatch[],
+): string[] {
+  if (matches.length === 0) {
+    return [...redactedSliceLines];
+  }
+  const lines: string[] = [];
+  let line = start;
+  while (line <= end) {
+    const match = matchCoveringLine(matches, line);
+    const sliceIndex = line - start;
+    if (match === undefined) {
+      lines.push(redactedSliceLines[sliceIndex] ?? '');
+      line += 1;
+      continue;
+    }
+    const overlapStart = Math.max(line, match.startLine);
+    const overlapEnd = Math.min(end, match.endLine);
+    lines.push(
+      ...collapsedReplacement(
+        redactedSliceLines,
+        match,
+        overlapStart,
+        overlapEnd,
+        start,
+      ),
+    );
+    line = overlapEnd + 1;
+  }
+  return lines;
+}
+
+function matchCoveringLine(
+  matches: readonly MultilineSecretMatch[],
+  line: number,
+): MultilineSecretMatch | undefined {
+  return matches.find(
+    (match) => match.startLine <= line && match.endLine >= line,
+  );
+}
+
+function linePreservingReplacement(
+  fullLines: readonly string[],
+  match: MultilineSecretMatch,
+  overlapStart: number,
+  overlapEnd: number,
+): string[] {
+  const lines: string[] = [];
+  for (let line = overlapStart; line <= overlapEnd; line += 1) {
+    if (
+      match.rule === 'PEM Private Key' &&
+      (line === match.startLine || line === match.endLine)
+    ) {
+      lines.push(fullLines[line - 1] ?? '');
+      continue;
+    }
+    lines.push('<REDACTED>');
+  }
+  return lines;
+}
+
+function collapsedReplacement(
+  lines: readonly string[],
+  match: MultilineSecretMatch,
+  overlapStart: number,
+  overlapEnd: number,
+  lineOffset = 1,
+): string[] {
+  const lineAt = (fileLine: number): string =>
+    lines[fileLine - lineOffset] ?? '';
+  if (match.rule !== 'PEM Private Key') {
+    return ['<REDACTED>'];
+  }
+  const fullCover =
+    overlapStart === match.startLine && overlapEnd === match.endLine;
+  if (fullCover) {
+    return PEM_REPLACEMENT.split('\n');
+  }
+  const out: string[] = [];
+  if (overlapStart === match.startLine) {
+    out.push(lineAt(match.startLine));
+  }
+  const interiorStart =
+    overlapStart === match.startLine ? overlapStart + 1 : overlapStart;
+  const interiorEnd =
+    overlapEnd === match.endLine ? overlapEnd - 1 : overlapEnd;
+  if (interiorStart <= interiorEnd) {
+    out.push('<REDACTED>');
+  }
+  if (overlapEnd === match.endLine) {
+    out.push(lineAt(match.endLine));
+  }
+  return out;
+}
+
+function lineNumberAt(text: string, index: number): number {
+  let line = 1;
+  const stop = Math.min(Math.max(index, 0), text.length);
+  for (let i = 0; i < stop; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      line += 1;
+    }
+  }
+  return line;
 }

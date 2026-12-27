@@ -14,12 +14,16 @@ import {
 import { formatTokenEstimate } from '@ccb/core/format';
 import { matchSensitiveFile } from '@ccb/core/globResolver';
 import { normalizePartMaxKB } from '@ccb/core/guards';
-import { KB_MULTI_ROOT_MESSAGE, kbSlug } from '@ccb/core/knowledgeBase';
+import {
+  KB_MULTI_ROOT_MESSAGE,
+  kbSlug,
+  matchesKbDiscoveryGlobs,
+} from '@ccb/core/knowledgeBase';
 import { presetSlug } from '@ccb/core/yamlPreset';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
   mergeRelatedCandidates,
-  scanRelativeImports,
+  scanImports,
   type RelatedFileCandidate,
 } from '@ccb/core/importScanner';
 import {
@@ -43,7 +47,19 @@ import {
   toWorkspaceRelative,
 } from '@ccb/core/paths';
 import { expandSelection, findWorkspaceNode } from '@ccb/core/selection';
+import {
+  findReverseImporters,
+  invalidateRelatedFilesCache,
+  MAX_INDEXED_FILE_BYTES,
+  type ReverseImportSource,
+} from '@ccb/core/reverseImportIndex';
+import {
+  aliasRulesForSource,
+  clearWorkspaceAliasCache,
+  readBoundedUtf8Text,
+} from '@ccb/core/tsconfigAliases';
 import { isInsideCustomRoot } from '@ccb/core/visibleTree';
+import type { WorkspaceNode } from '@ccb/core/workspaceScanner';
 import type { BuilderSession } from '../BuilderSession';
 import { MCP_HTTP_SERVER_VERSION } from './ideRegistration';
 import type {
@@ -1101,6 +1117,30 @@ async function generateContextBundle(
   return toolBundle(result.markdown, result);
 }
 
+let headlessRelatedCacheSeq = 0;
+const headlessRelatedCaches = new WeakMap<
+  BuilderSession,
+  { cacheKey: string; tree: WorkspaceNode }
+>();
+
+function headlessRelatedCacheKey(
+  session: BuilderSession,
+  workspaceName: string,
+): string {
+  const existing = headlessRelatedCaches.get(session);
+  if (existing !== undefined) {
+    if (session.tree !== existing.tree) {
+      clearWorkspaceAliasCache(existing.cacheKey);
+      invalidateRelatedFilesCache(existing.cacheKey);
+      existing.tree = session.tree;
+    }
+    return existing.cacheKey;
+  }
+  const cacheKey = `headless:${++headlessRelatedCacheSeq}:${workspaceName}`;
+  headlessRelatedCaches.set(session, { cacheKey, tree: session.tree });
+  return cacheKey;
+}
+
 async function findRelatedFilesTool(
   host: McpToolHost,
   args: { workspaceFolder?: string; path: string; customRoot?: string },
@@ -1158,18 +1198,48 @@ async function findRelatedFilesTool(
     } catch {
       text = '';
     }
-    const imports = scanRelativeImports(
+    const cacheKey = headlessRelatedCacheKey(session, resolved.workspace.name);
+    const aliasRules = await aliasRulesForSource(
+      cacheKey,
+      session.tree,
+      session.access,
+      node.workspaceRelPath,
+    );
+    const imports = scanImports(
       session.tree,
       node.workspaceRelPath,
       text,
-    ).map((path) => ({
-      workspaceRelPath: path,
-      relationship: 'imports' as const,
-    }));
+      aliasRules,
+    );
+    const reverseSource: ReverseImportSource = {
+      tree: session.tree,
+      readText: (relPath) =>
+        readBoundedUtf8Text(session.access, relPath, MAX_INDEXED_FILE_BYTES),
+      fileByteLength: async (relPath) => {
+        try {
+          return await session.access.fileSize(relPath);
+        } catch {
+          return undefined;
+        }
+      },
+      aliasRulesForFile: (relPath) =>
+        aliasRulesForSource(cacheKey, session.tree, session.access, relPath),
+      acceptFile: (relPath) =>
+        matchSensitiveFile(
+          relPath,
+          session.config.sensitiveFiles,
+          session.access.innerRelPath?.(relPath),
+        ) === undefined && !isBinaryPath(relPath),
+    };
+    const importedBy = await findReverseImporters(
+      cacheKey,
+      reverseSource,
+      node.workspaceRelPath,
+    );
     candidates = mergeRelatedCandidates(
       session.tree,
       node.workspaceRelPath,
-      imports,
+      [...imports, ...importedBy],
       customRoot,
     );
   }
@@ -2813,6 +2883,14 @@ async function upsertKnowledgeBaseTool(
     }
   }
 
+  const matchesGlobs = matchesKbDiscoveryGlobs(
+    result.kbDir,
+    session.config.knowledgeBases.globs,
+  );
+  const warning = matchesGlobs
+    ? undefined
+    : `Knowledge Base directory "${result.kbDir}" is outside codeContextBuilder.knowledgeBases.globs, so list_knowledge_bases will not auto-discover it unless kbDir is passed explicitly or globs are updated.`;
+
   return toolJson({
     kbDir: result.kbDir,
     anchorRoot: result.anchorRoot,
@@ -2822,6 +2900,7 @@ async function upsertKnowledgeBaseTool(
     entryCount: result.knowledgeBase.entryCount,
     staleCount: result.knowledgeBase.staleCount,
     missingCount: result.knowledgeBase.missingCount,
+    ...(warning !== undefined ? { warning } : {}),
   });
 }
 

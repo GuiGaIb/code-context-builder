@@ -67,6 +67,7 @@ export interface SplitIndexOutput {
   content: string;
   bytes: number;
   estimatedTokens: number;
+  redactedMatchCount?: number;
 }
 
 export interface SplitBundlePartRequest {
@@ -147,12 +148,16 @@ export function renderIndexForSplitBundle(
   scrubber?: CompiledScrubber,
   redactor?: CompiledRedactor,
 ): SplitIndexOutput {
+  let redactedMatchCount = 0;
   const text = (value: string): string => {
     const redacted =
-      redactor === undefined ? value : redactor.redact(value).text;
+      redactor === undefined
+        ? { text: value, matchCount: 0 }
+        : redactor.redact(value);
+    redactedMatchCount += redacted.matchCount;
     return scrubber === undefined
-      ? redacted
-      : scrubber.scrubText(redacted).text;
+      ? redacted.text
+      : scrubber.scrubText(redacted.text).text;
   };
   const parentTitle = text(bundle.parentTitle);
   const sharedPreamble =
@@ -173,7 +178,7 @@ export function renderIndexForSplitBundle(
     title: text(part.title),
     preamble: part.preamble === undefined ? undefined : text(part.preamble),
   }));
-  return renderSplitBundleIndex({
+  const rendered = renderSplitBundleIndex({
     parentTitle,
     ...(sharedPreamble !== undefined ? { sharedPreamble } : {}),
     ...(taskInstructions !== undefined ? { taskInstructions } : {}),
@@ -203,6 +208,10 @@ export function renderIndexForSplitBundle(
       files: part.source.includedFiles,
     })),
   });
+  return {
+    ...rendered,
+    ...(redactedMatchCount > 0 ? { redactedMatchCount } : {}),
+  };
 }
 
 export function renderSplitBundleIndex(

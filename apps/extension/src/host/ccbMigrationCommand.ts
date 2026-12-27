@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import * as vscode from 'vscode';
 import {
   detectLegacyCodeContextDirs,
+  hasLegacyCodeContextArtifacts,
   migrateCodeContextToCcb,
   type CcbDirMigrationAccess,
   type CcbDirMigrationResult,
@@ -98,6 +99,12 @@ export function createVscodeCcbDirMigrationAccess(
         // Best-effort cleanup after files were already moved.
       }
     },
+    async hasMatchingFile(
+      relDir: string,
+      predicate: (workspaceRelPath: string) => boolean,
+    ): Promise<boolean> {
+      return hasMatchingFileRecursive(folder, relDir, predicate);
+    },
   };
 }
 
@@ -110,6 +117,14 @@ export async function detectLegacyCodeContextDirsForFolder(
   snapshotCount: number;
 }> {
   return detectLegacyCodeContextDirs(createVscodeCcbDirMigrationAccess(folder));
+}
+
+export async function hasLegacyCodeContextDirsForFolder(
+  folder: vscode.WorkspaceFolder,
+): Promise<boolean> {
+  return hasLegacyCodeContextArtifacts(
+    createVscodeCcbDirMigrationAccess(folder),
+  );
 }
 
 export async function migrateCodeContextDirCommand(
@@ -277,6 +292,53 @@ async function listFilesRecursive(
 
   await walk(normalized);
   return found;
+}
+
+async function hasMatchingFileRecursive(
+  folder: vscode.WorkspaceFolder,
+  relDir: string,
+  predicate: (workspaceRelPath: string) => boolean,
+): Promise<boolean> {
+  const normalized = toWorkspaceRelative(relDir);
+  if (
+    normalized === undefined ||
+    normalized === '' ||
+    isGitInternalPath(normalized)
+  ) {
+    return false;
+  }
+
+  const walk = async (dirRel: string): Promise<boolean> => {
+    let entries: [string, vscode.FileType][];
+    try {
+      entries = await vscode.workspace.fs.readDirectory(
+        joinWorkspaceRelPath(folder.uri, dirRel),
+      );
+    } catch (error) {
+      if (isFileMissing(error)) {
+        return false;
+      }
+      throw error;
+    }
+    for (const [name, kind] of entries) {
+      if ((kind & vscode.FileType.SymbolicLink) !== 0) {
+        continue;
+      }
+      const childRel = `${dirRel}/${name}`;
+      if ((kind & vscode.FileType.Directory) !== 0) {
+        if (await walk(childRel)) {
+          return true;
+        }
+        continue;
+      }
+      if ((kind & vscode.FileType.File) !== 0 && predicate(childRel)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return walk(normalized);
 }
 
 async function ensureDirectoryTree(

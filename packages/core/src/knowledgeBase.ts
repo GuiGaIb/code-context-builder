@@ -1,6 +1,9 @@
 import * as YAML from 'yaml';
+import { matchSensitiveFile } from './globResolver';
 import { isRecord } from './guards';
 import {
+  COMMON_SKIP_DIRS,
+  comparePathSegments,
   isGitInternalPath,
   normalizeRelativePath,
   toWorkspaceRelative,
@@ -366,4 +369,207 @@ export function serializeKbEntry(entry: KbEntryDoc): string {
   const frontmatter = YAML.stringify(meta, { lineWidth: 0 }).trimEnd();
   const body = entry.description.replace(/\r\n/g, '\n').trim();
   return `---\n${frontmatter}\n---\n\n${body}\n`;
+}
+
+export interface KbDraftSensitivityView {
+  readonly sensitive: boolean;
+  readonly sensitiveManual?: boolean;
+}
+
+/**
+ * Determine whether a KB target path is blocked by sensitive-file protection:
+ * - If the file is already tracked as a `FileDraft` in Active Context, respect `draft.sensitive`
+ *   (which honors explicit `sensitiveManual` user opt-outs as well as manual sensitive marks).
+ * - If the file is not currently in Active Context (`draft === undefined`), evaluate `sensitiveFiles` globs.
+ */
+export function isKbTargetSensitive(
+  draft: KbDraftSensitivityView | undefined,
+  workspaceRelPath: string,
+  sensitiveFiles: Readonly<Record<string, string>>,
+  innerRelPath?: string,
+): boolean {
+  if (draft !== undefined) {
+    return draft.sensitive;
+  }
+  return (
+    matchSensitiveFile(workspaceRelPath, sensitiveFiles, innerRelPath) !==
+    undefined
+  );
+}
+
+/** Compile Knowledge Base directory globs into relative-directory matchers. */
+export function compileKbDirGlobs(
+  globs: readonly string[],
+): ((relDir: string) => boolean)[] {
+  const matchers: ((relDir: string) => boolean)[] = [];
+  for (const rawGlob of globs) {
+    const normalized = toWorkspaceRelative(rawGlob.trim());
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      continue;
+    }
+    const regex = globToRegExp(normalized);
+    matchers.push((relDir) => regex.test(relDir));
+  }
+  return matchers;
+}
+
+/** Literal walk roots covering every configured Knowledge Base directory glob. */
+export function walkRootsForKbGlobs(globs: readonly string[]): string[] {
+  const prefixes: string[] = [];
+  for (const rawGlob of globs) {
+    const normalized = toWorkspaceRelative(rawGlob.trim());
+    if (
+      normalized === undefined ||
+      normalized === '' ||
+      isGitInternalPath(normalized)
+    ) {
+      continue;
+    }
+    const segments = normalized.split('/');
+    const literal: string[] = [];
+    for (const seg of segments) {
+      if (seg.includes('*') || seg.includes('?')) {
+        break;
+      }
+      literal.push(seg);
+    }
+    prefixes.push(literal.join('/'));
+  }
+  if (prefixes.length === 0 || prefixes.includes('')) {
+    return [''];
+  }
+  const sorted = [...new Set(prefixes)].sort(comparePathSegments);
+  const minimal: string[] = [];
+  for (const prefix of sorted) {
+    if (
+      minimal.some(
+        (parent) => prefix === parent || prefix.startsWith(`${parent}/`),
+      )
+    ) {
+      continue;
+    }
+    minimal.push(prefix);
+  }
+  return minimal;
+}
+
+/**
+ * True when a Knowledge Base manifest walk should not descend into `childRelPath`.
+ * Always skips {@link COMMON_SKIP_DIRS}. Also skips `.ccb/presets` and `.ccb/snapshots`
+ * unless a configured glob explicitly mentions those directory names.
+ */
+export function shouldSkipKbManifestDir(
+  dirName: string,
+  childRelPath: string,
+  globs: readonly string[],
+): boolean {
+  if (COMMON_SKIP_DIRS.has(dirName)) {
+    return true;
+  }
+  const isNonKbCcbSibling =
+    childRelPath === '.ccb/presets' ||
+    childRelPath.endsWith('/.ccb/presets') ||
+    childRelPath === '.ccb/snapshots' ||
+    childRelPath.endsWith('/.ccb/snapshots');
+  if (!isNonKbCcbSibling) {
+    return false;
+  }
+  return !globs.some((rawGlob) => {
+    const normalized = toWorkspaceRelative(rawGlob.trim()) ?? rawGlob;
+    return normalized.includes('presets') || normalized.includes('snapshots');
+  });
+}
+
+/** Return true when `kbDir` matches at least one configured Knowledge Base discovery glob. */
+export function matchesKbDiscoveryGlobs(
+  kbDir: string,
+  globs?: readonly string[],
+): boolean {
+  const normalized = toWorkspaceRelative(kbDir);
+  if (
+    normalized === undefined ||
+    normalized === '' ||
+    isGitInternalPath(normalized)
+  ) {
+    return false;
+  }
+  const effectiveGlobs =
+    globs !== undefined && globs.length > 0 ? globs : [...DEFAULT_KB_GLOBS];
+  const matchers = compileKbDirGlobs(effectiveGlobs);
+  return matchers.some((match) => match(normalized));
+}
+
+/**
+ * Resolve the Knowledge Base directory that owns a `*.kb.md` artifact path.
+ * Prefers the longest matching discovered `kbDir` so nested target folders such as
+ * `src/kb/` do not steal ownership from `docs/kb/auth`.
+ */
+export function resolveKbDirForArtifactPath(
+  artifactRelPath: string,
+  discoveredKbDirs: readonly string[],
+): string | undefined {
+  const relative = toWorkspaceRelative(artifactRelPath);
+  if (
+    relative === undefined ||
+    relative === '' ||
+    isGitInternalPath(relative) ||
+    !relative.endsWith(KB_ENTRY_EXTENSION)
+  ) {
+    return undefined;
+  }
+  let best: string | undefined;
+  for (const rawDir of discoveredKbDirs) {
+    const kbDir = toWorkspaceRelative(rawDir);
+    if (
+      kbDir === undefined ||
+      kbDir === '' ||
+      isGitInternalPath(kbDir) ||
+      !relative.startsWith(`${kbDir}/`)
+    ) {
+      continue;
+    }
+    if (best === undefined || kbDir.length > best.length) {
+      best = kbDir;
+    }
+  }
+  return best;
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let out = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern.startsWith('**/', i)) {
+      out += '(?:.+/)?';
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith('/**', i) && i + 3 === pattern.length) {
+      out += '(?:/.*)?';
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith('**', i)) {
+      out += '.*';
+      i += 2;
+      continue;
+    }
+    const ch = pattern[i] ?? '';
+    if (ch === '*') {
+      out += '[^/]*';
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      out += `\\${ch}`;
+    } else {
+      out += ch;
+    }
+    i += 1;
+  }
+  out += '$';
+  return new RegExp(out);
 }

@@ -67,6 +67,9 @@ export async function copyActiveContext(
       splitResult,
       undefined,
       active.session.config.snapshots.directory,
+      active.session.isMultiRoot
+        ? active.session.folderName
+        : active.folder.name,
     );
     if (selectedPart === undefined) {
       return;

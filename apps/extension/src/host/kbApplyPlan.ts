@@ -33,8 +33,13 @@ export function isSensitiveSessionFile(
   file: SessionSyncFile,
   sensitiveFiles: Readonly<Record<string, string>>,
 ): boolean {
+  if (file.sensitive === false) {
+    return false;
+  }
+  if (file.sensitive === true) {
+    return true;
+  }
   return (
-    file.sensitive === true ||
     matchSensitiveFile(file.workspaceRelPath, sensitiveFiles) !== undefined
   );
 }

@@ -1,3 +1,29 @@
+/**
+ * Directory names skipped by Knowledge Base discovery and noisy filesystem watchers.
+ * Shared so Nx/TypeScript/Python/Rust cache trees do not trigger full workspace rescans.
+ */
+export const COMMON_SKIP_DIRS: ReadonlySet<string> = new Set([
+  '.git',
+  '.nx',
+  'node_modules',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.turbo',
+  '.parcel-cache',
+  '.cache',
+  'dist',
+  'out',
+  'out-tsc',
+  'build',
+  'coverage',
+  'target',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'vendor',
+]);
+
 /** POSIX relative path: `/` separators, no leading or trailing slash. */
 export function normalizeRelativePath(path: string): string {
   return path

@@ -13,6 +13,7 @@ import {
   uniqueStandaloneSnapshotRelPath,
 } from '@ccb/core/snapshotFormat';
 import { compileScrubber } from '@ccb/core/nameScrubber';
+import { compileRedactor } from '@ccb/core/secretRedactor';
 import type {
   SplitBundlePartResult,
   SplitBundleResult,
@@ -43,7 +44,7 @@ const gitState = vi.hoisted(() => ({
 }));
 
 const egressCalls = vi.hoisted(() => ({
-  items: [] as Array<{ redactedMatchCount?: number }>,
+  items: [] as Array<{ redactedMatchCount?: number; workspace?: string }>,
 }));
 
 vi.mock('../src/host/gitIntegration', () => ({
@@ -51,7 +52,10 @@ vi.mock('../src/host/gitIntegration', () => ({
 }));
 
 vi.mock('../src/host/egressLogger', () => ({
-  recordEgress: (input: { redactedMatchCount?: number }) => {
+  recordEgress: (input: {
+    redactedMatchCount?: number;
+    workspace?: string;
+  }) => {
     egressCalls.items.push(input);
   },
 }));
@@ -492,6 +496,103 @@ describe('crystallizeSnapshot same-day disambiguation', () => {
       now: new Date('2026-11-28T12:00:00.000Z'),
     });
     expect(egressCalls.items.at(-1)?.redactedMatchCount).toBe(0);
+  });
+
+  it('redacts secrets in a split snapshot index before scrubbing', async () => {
+    const token = ['sk-', 'a'.repeat(20)].join('');
+    const bearer = ['Bear', 'er ', 't'.repeat(24)].join('');
+    const redactor = compileRedactor({
+      enableInlineRedaction: true,
+      builtInRedactPatterns: true,
+      redactPatterns: [],
+    });
+    const scrubber = compileScrubber({ AcmeCorp: 'ClientOrg' });
+    const markdown = splitBundle('AcmeCorp Architecture', ['schemas']);
+    markdown.sharedPreamble = `Overview ${token} for AcmeCorp`;
+    markdown.taskInstructions = `Handle ${bearer}`;
+    markdown.parts[0]!.preamble = `Part ${token}`;
+    await crystallizeSnapshot(folder, {
+      kind: 'split',
+      presetName: 'AcmeCorp Architecture',
+      now: fixedDate,
+      bundle: markdown,
+      redactor,
+      scrubber,
+    });
+    const markdownIndex = new TextDecoder().decode(
+      fsState.files.get(
+        '/ws/.ccb/snapshots/2026-11-27-clientorg-architecture/part-0-index.md',
+      ),
+    );
+    expect(markdownIndex).toContain('<REDACTED>');
+    expect(markdownIndex).toContain('ClientOrg');
+    expect(markdownIndex).not.toContain(token);
+    expect(markdownIndex).not.toContain(bearer);
+    expect(markdownIndex).not.toContain('AcmeCorp');
+
+    const xml = splitBundle('AcmeCorp Architecture', ['schemas']);
+    xml.outputFormat = 'xml';
+    xml.sharedPreamble = `Overview ${token} for AcmeCorp`;
+    xml.taskInstructions = `Handle ${bearer}`;
+    xml.parts = xml.parts.map((part) => ({
+      ...part,
+      outputFormat: 'xml',
+      preamble: `Part ${token}`,
+    }));
+    await crystallizeSnapshot(folder, {
+      kind: 'split',
+      presetName: 'AcmeCorp Architecture XML',
+      now: fixedDate,
+      bundle: xml,
+      redactor,
+      scrubber,
+    });
+    const xmlIndex = new TextDecoder().decode(
+      fsState.files.get(
+        '/ws/.ccb/snapshots/2026-11-27-clientorg-architecture-xml/part-0-index.xml',
+      ),
+    );
+    expect(xmlIndex).toContain('&lt;REDACTED&gt;');
+    expect(xmlIndex).not.toContain(token);
+    expect(xmlIndex).not.toContain('AcmeCorp');
+  });
+
+  it('records a unified workspace label when one is provided', async () => {
+    await crystallizeSnapshot(folder, {
+      kind: 'standalone',
+      content: '# Unified\n',
+      format: 'markdown',
+      title: 'Unified',
+      workspaceLabel: 'All Workspaces (2)',
+      now: fixedDate,
+    });
+    expect(egressCalls.items.at(-1)?.workspace).toBe('All Workspaces (2)');
+
+    await crystallizeSnapshot(folder, {
+      kind: 'split',
+      presetName: 'Unified Split',
+      workspaceLabel: 'All Workspaces (2)',
+      now: fixedDate,
+      bundle: splitBundle('Unified Split', ['schemas']),
+    });
+    expect(egressCalls.items.at(-1)?.workspace).toBe('All Workspaces (2)');
+
+    uiState.pickedDir = { scheme: 'file', authority: '', path: '/export' };
+    await batchExportSplitBundle(
+      folder,
+      splitBundle('Unified Export', ['db']),
+      { workspaceLabel: 'All Workspaces (2)' },
+    );
+    expect(egressCalls.items.at(-1)?.workspace).toBe('All Workspaces (2)');
+
+    await crystallizeSnapshot(folder, {
+      kind: 'standalone',
+      content: '# Default\n',
+      format: 'markdown',
+      title: 'Default Label',
+      now: new Date('2026-11-28T12:00:00.000Z'),
+    });
+    expect(egressCalls.items.at(-1)?.workspace).toBe('ws');
   });
 });
 
