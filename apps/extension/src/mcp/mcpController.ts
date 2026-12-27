@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
+import { redactorFor } from '@ccb/core/config';
 import {
   MULTI_ROOT_SCOPE_ID,
   MULTI_ROOT_SESSION_KEY,
+  unifiedScopeLabel,
 } from '@ccb/core/multiRootPaths';
 import { ensureUnifiedBuilderSession } from '../host/activeSession';
 import {
@@ -455,7 +457,24 @@ class ExtensionMcpHost implements McpToolHost {
           : `Workspace folder "${name}" is no longer open.`,
       );
     }
-    const result = await crystallizeSnapshot(folder, input);
+    const session =
+      name === MULTI_ROOT_SCOPE_ID
+        ? getBuilderSession(MULTI_ROOT_SESSION_KEY)
+        : this.ensureFolderSession(folder);
+    const redactor =
+      input.kind === 'split'
+        ? redactorFor(session?.config ?? this.config)
+        : undefined;
+    const workspaceLabel =
+      name === MULTI_ROOT_SCOPE_ID && input.ownerFolderKey === undefined
+        ? (session?.folderName ??
+          unifiedScopeLabel((vscode.workspace.workspaceFolders ?? []).length))
+        : undefined;
+    const result = await crystallizeSnapshot(folder, {
+      ...input,
+      ...(redactor !== undefined ? { redactor } : {}),
+      ...(workspaceLabel !== undefined ? { workspaceLabel } : {}),
+    });
     emitPresetsChanged();
     return {
       metadata: result.metadata,

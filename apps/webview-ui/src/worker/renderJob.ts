@@ -122,7 +122,7 @@ export function computeFilePayloadRevision(
       : draft.rangeSlices
           .map(
             (s) =>
-              `${s.start}-${s.end}:${s.content.length}:${fastHash(s.content)}:${s.drift?.status ?? ''}`,
+              `${s.start}-${s.end}:${s.content.length}:${fastHash(s.content)}:${s.drift?.status ?? ''}:${s.redacted?.matchCount ?? 0}`,
           )
           .join(',');
   return [

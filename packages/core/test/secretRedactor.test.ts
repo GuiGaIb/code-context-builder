@@ -41,6 +41,8 @@ function collectTestDirectory(directory: string, files: string[]): void {
 import {
   compileRedactor,
   isSafeCustomRegex,
+  maskStraddlingRangeSlice,
+  redactRangeSpan,
   redactText,
   type RedactOptions,
 } from '../src/secretRedactor';
@@ -469,5 +471,40 @@ describe('expanded built-in secrets', () => {
     expect(result.matchCount).toBe(30);
     expect(result.occurrences).toHaveLength(25);
     expect(result.occurrences[24]?.line).toBe(25);
+  });
+});
+
+describe('range span redaction', () => {
+  const begin = ['-----BE', 'GIN PRIVATE KEY-----'].join('');
+  const end = ['-----EN', 'D PRIVATE KEY-----'].join('');
+  const secretLine = 'c2VjcmV0LWJvZHk=';
+  const fullText = ['intro', begin, secretLine, secretLine, end, 'outro'].join(
+    '\n',
+  );
+
+  it('masks an interior PEM span and reports the original file line', () => {
+    const result = redactRangeSpan(redactor(), {
+      fullText,
+      start: 3,
+      end: 4,
+    });
+    expect(result.text).toBe('<REDACTED>');
+    expect(result.text).not.toContain(secretLine);
+    expect(result.matchCount).toBe(1);
+    expect(result.occurrences[0]).toEqual(
+      expect.objectContaining({ line: 3, rule: 'PEM Private Key' }),
+    );
+  });
+
+  it('pre-masks a straddling hard-limit slice and leaves a contained PEM intact', () => {
+    const straddling = maskStraddlingRangeSlice(fullText, 3, 4, redactor());
+    expect(straddling.content).toBe('<REDACTED>');
+    expect(straddling.redacted?.matchCount).toBe(1);
+    expect(straddling.content).not.toContain(secretLine);
+
+    const contained = maskStraddlingRangeSlice(fullText, 2, 5, redactor());
+    expect(contained.content).toContain(begin);
+    expect(contained.content).toContain(secretLine);
+    expect(contained.redacted).toBeUndefined();
   });
 });

@@ -14,6 +14,14 @@ export interface ParsedRange {
   prependedText?: string;
   /** Set when this span was loaded without the rest of the file. */
   content?: string;
+  /**
+   * Present when a host-sliced range straddled a multi-line secret boundary
+   * and was pre-masked on the host.
+   */
+  redacted?: {
+    matchCount: number;
+    occurrences: readonly RedactionOccurrence[];
+  };
 }
 
 export interface SelectedFile {

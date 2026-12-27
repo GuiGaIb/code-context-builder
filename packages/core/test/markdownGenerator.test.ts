@@ -498,4 +498,118 @@ describe('generateMarkdown', () => {
     );
     expect(result.estimatedTokens).toBe(estimateTokens(result.markdown));
   });
+
+  it('masks multi-line PEM spans in partial ranges without shifting later lines', () => {
+    const begin = ['-----BE', 'GIN PRIVATE KEY-----'].join('');
+    const end = ['-----EN', 'D PRIVATE KEY-----'].join('');
+    const body = ['aaa111', 'bbb222', 'ccc333', 'ddd444', 'eee555'];
+    const lines = Array.from({ length: 25 }, (_, index) => `line ${index + 1}`);
+    lines[2] = begin;
+    lines[3] = body[0]!;
+    lines[4] = body[1]!;
+    lines[5] = body[2]!;
+    lines[6] = body[3]!;
+    lines[7] = body[4]!;
+    lines[8] = end;
+    const content = lines.join('\n');
+    const compiled = compileRedactor({
+      enableInlineRedaction: true,
+      builtInRedactPatterns: true,
+      redactPatterns: [],
+    });
+    const file = selected({
+      displayRelPath: 'keys/id.pem',
+      mode: 'ranges',
+      content,
+      languageId: 'pem',
+      ranges: [{ start: 4, end: 7, header: 'L4:7' }],
+    });
+
+    for (const outputFormat of ['markdown', 'xml'] as const) {
+      const interior = generateMarkdown(
+        document([file], { outputFormat }),
+        compiled,
+      );
+      expect(interior.markdown).toContain('<REDACTED>');
+      for (const secret of body) {
+        expect(interior.markdown).not.toContain(secret);
+      }
+      expect(interior.redactedMatchCount).toBe(1);
+      expect(interior.redactedMatchesByFile[0]?.occurrences?.[0]).toEqual(
+        expect.objectContaining({ line: 4, rule: 'PEM Private Key' }),
+      );
+
+      const withBegin = generateMarkdown(
+        document(
+          [
+            selected({
+              ...file,
+              ranges: [{ start: 2, end: 5, header: 'L2:5' }],
+            }),
+          ],
+          { outputFormat },
+        ),
+        compiled,
+      );
+      expect(withBegin.markdown).toContain(begin);
+      expect(withBegin.markdown).toContain('<REDACTED>');
+      expect(withBegin.markdown).not.toContain(end);
+      expect(withBegin.markdown).not.toContain(body[0]!);
+
+      const withEnd = generateMarkdown(
+        document(
+          [
+            selected({
+              ...file,
+              ranges: [{ start: 7, end: 11, header: 'L7:11' }],
+            }),
+          ],
+          { outputFormat },
+        ),
+        compiled,
+      );
+      expect(withEnd.markdown).toContain(end);
+      expect(withEnd.markdown).toContain('<REDACTED>');
+      expect(withEnd.markdown).not.toContain(begin);
+      expect(withEnd.markdown).not.toContain(body[4]!);
+
+      const preserved = generateMarkdown(
+        document(
+          [
+            selected({
+              ...file,
+              ranges: [
+                { start: 4, end: 7, header: 'L4:7' },
+                { start: 20, end: 22, header: 'L20:22' },
+              ],
+            }),
+          ],
+          { outputFormat },
+        ),
+        compiled,
+      );
+      expect(preserved.markdown).toContain('line 20');
+      expect(preserved.markdown).toContain('line 21');
+      expect(preserved.markdown).toContain('line 22');
+
+      const distant = generateMarkdown(
+        document(
+          [
+            selected({
+              ...file,
+              ranges: [{ start: 20, end: 22, header: 'L20:22' }],
+            }),
+          ],
+          { outputFormat },
+        ),
+        compiled,
+      );
+      expect(distant.redactedMatchCount).toBe(0);
+      expect(
+        distant.redactedMatchesByFile.filter(
+          (entry) => entry.redactedMatchCount > 0,
+        ),
+      ).toEqual([]);
+    }
+  });
 });

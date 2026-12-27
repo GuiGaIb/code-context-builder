@@ -957,7 +957,14 @@ async function prepareFile(
     noteSoft(warnings, policy, file, payload, config);
     return {
       warnings,
-      selected: selectedText(file, customRoot, config, 'ranges', '', parsed),
+      selected: selectedText(
+        file,
+        customRoot,
+        config,
+        'ranges',
+        loaded.text,
+        parsed,
+      ),
     };
   }
 

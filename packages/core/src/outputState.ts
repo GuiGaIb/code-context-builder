@@ -30,6 +30,7 @@ import type {
   OutputFormat,
   OutputMode,
   ParsedRange,
+  RedactionOccurrence,
   SelectedFile,
   SizeLimits,
   SplitPartMeta,
@@ -60,6 +61,14 @@ export interface LoadedRangeSlice {
   content: string;
   /** Host classification, when the slice was read with an anchor. */
   drift?: RangeDrift;
+  /**
+   * Present when a host-sliced range straddled a multi-line secret boundary
+   * and was pre-masked on the host.
+   */
+  redacted?: {
+    matchCount: number;
+    occurrences: readonly RedactionOccurrence[];
+  };
 }
 
 export interface RangeRow {
@@ -841,6 +850,9 @@ export function rangeValidation(draft: FileDraft): {
         ...range,
         prependedText: row.prependedText,
         ...(loaded !== undefined ? { content: loaded.content } : {}),
+        ...(loaded?.redacted !== undefined
+          ? { redacted: loaded.redacted }
+          : {}),
       });
     }
   }

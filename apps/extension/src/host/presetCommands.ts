@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import * as vscode from 'vscode';
+import { redactorFor } from '@ccb/core/config';
 import {
   compileScrubber,
   effectiveScrubReplacements,
@@ -169,6 +170,7 @@ export async function copyPresetBundleCommand(
       splitResult,
       resolved.partId,
       session.config.snapshots.directory,
+      session.folderName,
     );
     if (selectedPart === undefined) {
       return;
@@ -255,6 +257,7 @@ export async function exportPresetFilesCommand(
       splitResult,
       {
         snapshotsDir: session.config.snapshots.directory,
+        workspaceLabel: session.folderName,
       },
     );
     if (exported.cancelled) {
@@ -369,11 +372,16 @@ export async function crystallizeActiveContextCommand(
       );
       return;
     }
+    const redactor = redactorFor(active.session.config);
     const crystallized = await crystallizeSnapshot(hostFolder, {
       kind: 'split',
       bundle: splitResult,
       presetName: snapshot.activePresetName,
       snapshotsDir: active.session.config.snapshots.directory,
+      workspaceLabel: active.session.isMultiRoot
+        ? active.session.folderName
+        : active.folder.name,
+      ...(redactor !== undefined ? { redactor } : {}),
       ...sessionScrubField(active.session, snapshot.scrubReplacements),
     });
     const totalBytes = crystallized.writtenFiles.reduce(
@@ -418,6 +426,9 @@ export async function crystallizeActiveContextCommand(
     presetName: active.session.snapshot.activePresetName,
     snapshotsDir: active.session.config.snapshots.directory,
     redactedMatchCount: result.redactedMatchCount,
+    workspaceLabel: active.session.isMultiRoot
+      ? active.session.folderName
+      : active.folder.name,
     ...sessionScrubField(
       active.session,
       active.session.snapshot.scrubReplacements,
@@ -456,11 +467,14 @@ export async function crystallizePresetSnapshotCommand(
       );
       return;
     }
+    const redactor = redactorFor(session.config);
     const crystallized = await crystallizeSnapshot(resolved.folder, {
       kind: 'split',
       bundle: splitResult,
       presetName: resolved.preset.name,
       snapshotsDir: session.config.snapshots.directory,
+      workspaceLabel: session.folderName,
+      ...(redactor !== undefined ? { redactor } : {}),
       ...sessionScrubField(session, resolved.preset.scrubReplacements),
     });
     const totalBytes = crystallized.writtenFiles.reduce(
@@ -491,6 +505,7 @@ export async function crystallizePresetSnapshotCommand(
     presetName: resolved.preset.name,
     snapshotsDir: session.config.snapshots.directory,
     redactedMatchCount: result.redactedMatchCount,
+    workspaceLabel: session.folderName,
     ...sessionScrubField(session, resolved.preset.scrubReplacements),
   });
   await notifyCrystallized(
@@ -722,6 +737,7 @@ export async function pickSplitPartToCopy(
   splitResult: SplitBundleResult,
   requestedPartId: string | undefined,
   snapshotsDir: string,
+  workspaceLabel = folder.name,
 ): Promise<SplitBundlePartResult | undefined> {
   if (requestedPartId !== undefined) {
     const matched = splitResult.parts.find(
@@ -771,6 +787,7 @@ export async function pickSplitPartToCopy(
   if (picked.kindType === 'exportAll') {
     const exported = await batchExportSplitBundle(folder, splitResult, {
       snapshotsDir,
+      workspaceLabel,
     });
     if (!exported.cancelled) {
       void vscode.window.showInformationMessage(

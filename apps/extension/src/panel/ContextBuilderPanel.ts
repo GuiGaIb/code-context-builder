@@ -144,6 +144,11 @@ import {
   parseTaskTemplateId,
   resolveTaskInstructions,
 } from '@ccb/core/taskTemplates';
+import { redactorFor } from '@ccb/core/config';
+import {
+  maskStraddlingRangeSlice,
+  scanFileForRangeRedaction,
+} from '@ccb/core/secretRedactor';
 import { batchExportIndexFileName } from '@ccb/core/snapshotFormat';
 import {
   renderIndexForSplitBundle,
@@ -637,6 +642,10 @@ export class ContextBuilderPanel {
 
   private isUnified(): boolean {
     return this.scopeId === MULTI_ROOT_SCOPE_ID && this.composite !== undefined;
+  }
+
+  private egressWorkspaceLabel(fallbackFolder: vscode.WorkspaceFolder): string {
+    return this.isUnified() ? this.session.folderName : fallbackFolder.name;
   }
 
   private sessionKey(): string {
@@ -1878,6 +1887,11 @@ export class ContextBuilderPanel {
       }
       const anchors = item.anchors;
       const scan = scanLines(lines);
+      const redactor = redactorFor(config);
+      const rangeScan =
+        redactor === undefined
+          ? undefined
+          : scanFileForRangeRedaction(loaded.text, redactor);
       return {
         workspaceRelPath: path,
         totalLines,
@@ -1886,11 +1900,25 @@ export class ContextBuilderPanel {
           const anchor = anchors?.find(
             (entry) => entry.start === range.start && entry.end === range.end,
           )?.anchor;
+          const sliced = sliceLines(lines, range.start, range.end);
+          const masked =
+            redactor === undefined || rangeScan === undefined
+              ? { content: sliced }
+              : maskStraddlingRangeSlice(
+                  loaded.text,
+                  range.start,
+                  range.end,
+                  redactor,
+                  rangeScan,
+                );
           return {
             start: range.start,
             end: range.end,
-            content: sliceLines(lines, range.start, range.end),
+            content: masked.content,
             drift: evaluateRangeDrift(lines, range, anchor, scan),
+            ...(masked.redacted !== undefined
+              ? { redacted: masked.redacted }
+              : {}),
           };
         }),
       };
@@ -2332,7 +2360,7 @@ export class ContextBuilderPanel {
     }
     await vscode.workspace.fs.writeFile(target, Buffer.from(markdown, 'utf8'));
     recordEgress({
-      workspace: folder.name,
+      workspace: this.egressWorkspaceLabel(folder),
       action: 'save',
       format,
       files: stats.fileCount,
@@ -2396,10 +2424,12 @@ export class ContextBuilderPanel {
       this.scrubReplacementsForExport(payload.scrubReplacements),
     );
     const scrubField = scrubber === undefined ? {} : { scrubber };
+    const redactor = redactorFor(this.config);
     const folder = await this.folderForCrystallize();
     if (folder === undefined) {
       return;
     }
+    const workspaceLabel = this.egressWorkspaceLabel(folder);
     if (payload.kind === 'standalone') {
       const result = await crystallizeSnapshot(folder, {
         kind: 'standalone',
@@ -2408,6 +2438,7 @@ export class ContextBuilderPanel {
         title: payload.title,
         presetName: payload.presetName,
         snapshotsDir,
+        workspaceLabel,
         ...(payload.redactedMatchCount !== undefined
           ? { redactedMatchCount: payload.redactedMatchCount }
           : {}),
@@ -2450,12 +2481,15 @@ export class ContextBuilderPanel {
       taskInstructions,
       taskTemplateId,
       scrubber,
+      redactor,
     );
     const result = await crystallizeSnapshot(folder, {
       kind: 'split',
       bundle,
       presetName: payload.presetName,
       snapshotsDir,
+      workspaceLabel,
+      ...(redactor !== undefined ? { redactor } : {}),
       ...scrubField,
     });
     const totalBytes = result.writtenFiles.reduce(
@@ -2497,6 +2531,7 @@ export class ContextBuilderPanel {
     const scrubber = compileScrubber(
       this.scrubReplacementsForExport(payload.scrubReplacements),
     );
+    const redactor = redactorFor(this.config);
     const bundle = toSplitBundleResult(
       payload.parentTitle,
       payload.format,
@@ -2508,6 +2543,7 @@ export class ContextBuilderPanel {
       taskInstructions,
       taskTemplateId,
       scrubber,
+      redactor,
     );
     const folder = await this.folderForHostedOutput(
       'Select workspace folder for the split context export',
@@ -2517,6 +2553,9 @@ export class ContextBuilderPanel {
     }
     const exported = await batchExportSplitBundle(folder, bundle, {
       snapshotsDir: this.config.snapshots.directory,
+      workspaceLabel: this.egressWorkspaceLabel(folder),
+      ...(scrubber !== undefined ? { scrubber } : {}),
+      ...(redactor !== undefined ? { redactor } : {}),
     });
     if (exported.cancelled) {
       return;
@@ -2937,7 +2976,7 @@ export class ContextBuilderPanel {
   ): Promise<void> {
     await vscode.env.clipboard.writeText(markdown);
     recordEgress({
-      workspace: this.isUnified() ? this.session.folderName : this.folder.name,
+      workspace: this.egressWorkspaceLabel(this.folder),
       action: 'clipboard',
       format: this.session.snapshot.outputFormat ?? this.config.outputFormat,
       files: stats.fileCount,
@@ -3784,6 +3823,7 @@ function toSplitBundleResult(
   taskInstructions?: string,
   taskTemplateId?: string,
   scrubber?: ReturnType<typeof compileScrubber>,
+  redactor?: ReturnType<typeof redactorFor>,
 ): SplitBundleResult {
   const totalParts = parts.length;
   const bundleParts: SplitBundlePartResult[] = parts.map((part) => ({
@@ -3864,6 +3904,7 @@ function toSplitBundleResult(
           outputFormat,
         ),
       scrubber,
+      redactor,
     ).content;
   }
   return bundle;

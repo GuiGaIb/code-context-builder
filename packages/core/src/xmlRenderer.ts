@@ -1,13 +1,13 @@
-import {
-  normalizeLineEndings,
-  normalizeTrimmedText,
-  sliceLines,
-  splitLines,
-} from './fileInspector';
+import { normalizeLineEndings, normalizeTrimmedText } from './fileInspector';
 import type { CompiledScrubber } from './nameScrubber';
 import { normalizeRelativePath } from './paths';
 import { cachedRedact, cachedWrapped } from './renderCache';
-import { appendOccurrences, type CompiledRedactor } from './secretRedactor';
+import {
+  appendOccurrences,
+  redactSelectedRange,
+  scanFileForRangeRedaction,
+  type CompiledRedactor,
+} from './secretRedactor';
 import { comparisonRef } from './unifiedDiff';
 import { orderSelectedFiles, renderTree } from './treeRenderer';
 import type {
@@ -204,7 +204,10 @@ function renderFile(
       };
     }
     case 'ranges': {
-      let lines: string[] | undefined;
+      const scan =
+        file.content.length === 0
+          ? undefined
+          : scanFileForRangeRedaction(file.content, redactor);
       const occurrences: RedactionOccurrence[] = [];
       const fileNote = renderNote(file.prependedFileText, redactor, scrubber);
       let redactedMatchCount = fileNote.matchCount;
@@ -213,16 +216,10 @@ function renderFile(
         const rangeNote = renderNote(range.prependedText, redactor, scrubber);
         redactedMatchCount += rangeNote.matchCount;
         appendOccurrences(occurrences, rangeNote.occurrences);
-        const body =
-          range.content ??
-          sliceLines(
-            (lines ??= splitLines(file.content)),
-            range.start,
-            range.end,
-          );
-        const code = redactCode(body, redactor, scrubber);
+        const redacted = redactSelectedRange(file, range, redactor, scan);
+        const code = scrubRange(redacted, scrubber);
         redactedMatchCount += code.matchCount;
-        appendOccurrences(occurrences, code.occurrences, range.start - 1);
+        appendOccurrences(occurrences, code.occurrences);
         return `<range lines="${escapeXml(range.header)}">\n${rangeNote.text}${wrapXmlCode(code.text)}\n</range>\n`;
       });
       return {
@@ -333,6 +330,36 @@ function renderNote(
     text: `<note>\n${escapeXml(processed.text)}\n</note>\n`,
     matchCount: processed.matchCount,
     occurrences: processed.occurrences,
+  };
+}
+
+function scrubRange(
+  redacted: {
+    text: string;
+    matchCount: number;
+    occurrences: readonly RedactionOccurrence[];
+  },
+  scrubber: CompiledScrubber | undefined,
+): {
+  text: string;
+  matchCount: number;
+  occurrences: readonly RedactionOccurrence[];
+} {
+  if (scrubber === undefined) {
+    return redacted;
+  }
+  const scrubbedText = scrubber.scrubText(redacted.text).text;
+  const occurrences =
+    redacted.occurrences.length === 0
+      ? redacted.occurrences
+      : redacted.occurrences.map((occ) => ({
+          ...occ,
+          maskedPreview: scrubber.scrubText(occ.maskedPreview).text,
+        }));
+  return {
+    text: scrubbedText,
+    matchCount: redacted.matchCount,
+    occurrences,
   };
 }
 
