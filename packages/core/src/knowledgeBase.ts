@@ -2,6 +2,7 @@ import * as YAML from 'yaml';
 import { matchSensitiveFile } from './globResolver';
 import { isRecord } from './guards';
 import {
+  COMMON_SKIP_DIRS,
   comparePathSegments,
   isGitInternalPath,
   normalizeRelativePath,
@@ -454,6 +455,33 @@ export function walkRootsForKbGlobs(globs: readonly string[]): string[] {
     minimal.push(prefix);
   }
   return minimal;
+}
+
+/**
+ * True when a Knowledge Base manifest walk should not descend into `childRelPath`.
+ * Always skips {@link COMMON_SKIP_DIRS}. Also skips `.ccb/presets` and `.ccb/snapshots`
+ * unless a configured glob explicitly mentions those directory names.
+ */
+export function shouldSkipKbManifestDir(
+  dirName: string,
+  childRelPath: string,
+  globs: readonly string[],
+): boolean {
+  if (COMMON_SKIP_DIRS.has(dirName)) {
+    return true;
+  }
+  const isNonKbCcbSibling =
+    childRelPath === '.ccb/presets' ||
+    childRelPath.endsWith('/.ccb/presets') ||
+    childRelPath === '.ccb/snapshots' ||
+    childRelPath.endsWith('/.ccb/snapshots');
+  if (!isNonKbCcbSibling) {
+    return false;
+  }
+  return !globs.some((rawGlob) => {
+    const normalized = toWorkspaceRelative(rawGlob.trim()) ?? rawGlob;
+    return normalized.includes('presets') || normalized.includes('snapshots');
+  });
 }
 
 /** Return true when `kbDir` matches at least one configured Knowledge Base discovery glob. */

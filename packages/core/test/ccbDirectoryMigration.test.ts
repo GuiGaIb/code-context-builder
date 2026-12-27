@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectLegacyCodeContextDirs,
+  hasLegacyCodeContextArtifacts,
   migrateCodeContextToCcb,
   type CcbDirMigrationAccess,
 } from '../src/ccbDirectoryMigration';
@@ -73,6 +74,49 @@ describe('detectLegacyCodeContextDirs', () => {
       presetCount: 0,
       snapshotCount: 0,
     });
+  });
+});
+
+describe('hasLegacyCodeContextArtifacts', () => {
+  it('uses hasMatchingFile and stops after the first preset match without scanning snapshots', async () => {
+    const scanned: string[] = [];
+    const files = [
+      '.code-context/presets/auth.ctx.yaml',
+      '.code-context/snapshots/2026-12-01-auth.md',
+    ];
+    const access: Pick<CcbDirMigrationAccess, 'listFiles' | 'hasMatchingFile'> =
+      {
+        async listFiles(): Promise<readonly string[]> {
+          throw new Error(
+            'listFiles should not run when hasMatchingFile exists',
+          );
+        },
+        async hasMatchingFile(relDir, predicate) {
+          scanned.push(relDir);
+          return files.some(
+            (file) =>
+              (file === relDir || file.startsWith(`${relDir}/`)) &&
+              predicate(file),
+          );
+        },
+      };
+
+    await expect(hasLegacyCodeContextArtifacts(access)).resolves.toBe(true);
+    expect(scanned).toEqual(['.code-context/presets']);
+  });
+
+  it('falls back to detectLegacyCodeContextDirs when hasMatchingFile is omitted', async () => {
+    const fs = memoryFs({
+      '.code-context/snapshots/2026-12-01-auth.md': '# Snapshot',
+    });
+    await expect(hasLegacyCodeContextArtifacts(fs.access)).resolves.toBe(true);
+
+    const empty = memoryFs({
+      '.ccb/presets/core.ctx.yaml': 'version: 1\nname: Core\n',
+    });
+    await expect(hasLegacyCodeContextArtifacts(empty.access)).resolves.toBe(
+      false,
+    );
   });
 });
 

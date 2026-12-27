@@ -108,6 +108,13 @@ function fastHash(text: string): string {
   return `${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
 }
 
+function textDigest(value: string | undefined): string {
+  if (value === undefined || value === '') {
+    return '';
+  }
+  return `${value.length}:${fastHash(value)}`;
+}
+
 /**
  * Deterministic revision string for a `FileDraft`'s heavy text payload.
  * Intentionally excludes `draft.peekContent` because peek lines never enter rendered output.
@@ -299,13 +306,21 @@ export function computeDocumentFingerprint(
     scrubReplacements: sortedScrub,
     meta: {
       documentTitle: meta.documentTitle,
-      documentPreamble: meta.documentPreamble ?? '',
-      taskInstructions: meta.taskInstructions ?? '',
+      documentPreamble: textDigest(meta.documentPreamble),
+      taskInstructions: textDigest(meta.taskInstructions),
       taskTemplateId: meta.taskTemplateId ?? '',
       customRootRelToWorkspace: meta.customRootRelToWorkspace,
       treeStyle: meta.treeStyle,
       outputFormat: meta.outputFormat ?? 'markdown',
-      splitPartMeta: meta.splitPartMeta ?? null,
+      splitPartMeta:
+        meta.splitPartMeta === undefined
+          ? null
+          : {
+              partIndex: meta.splitPartMeta.partIndex,
+              totalParts: meta.splitPartMeta.totalParts,
+              parentTitle: meta.splitPartMeta.parentTitle,
+              sharedPreamble: textDigest(meta.splitPartMeta.sharedPreamble),
+            },
     },
     files: files.map((f) => [
       f.workspaceRelPath,
@@ -323,10 +338,11 @@ export function computeDocumentFingerprint(
       f.outlineError ?? '',
       f.diffError ?? '',
       f.diffBaseRef ?? '',
-      f.description ?? '',
-      f.prependedFileText ?? '',
+      textDigest(f.description),
+      textDigest(f.prependedFileText),
       f.redacted ? 1 : 0,
-      f.rangeRows?.map((r) => [r.id, r.spec, r.prependedText ?? '']) ?? null,
+      f.rangeRows?.map((r) => [r.id, r.spec, textDigest(r.prependedText)]) ??
+        null,
     ]),
   });
 }

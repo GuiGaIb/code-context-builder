@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as vscode from 'vscode';
 import { loadWebviewHtml } from './webviewHtml';
+import { isNoisyWatchPath } from './noisyWatchPath';
 import { recordEgress } from '../host/egressLogger';
 import { readExtensionConfig } from '../host/extensionConfig';
 import { subscribeKbChanges } from '../host/kbWatcher';
@@ -43,6 +44,7 @@ import {
   unifiedScopeLabel,
 } from '@ccb/core/multiRootPaths';
 import { createBoundedCache } from '@ccb/core/boundedCache';
+import { mapConcurrent } from '@ccb/core/concurrency';
 import {
   comparePathSegments,
   fileBasename,
@@ -186,6 +188,8 @@ import type {
   SaveDescriptionsToKbPayload,
   WebviewToHostMessage,
 } from '@ccb/core/protocol';
+
+export { isNoisyWatchPath } from './noisyWatchPath';
 
 const FS_DEBOUNCE_MS = 150;
 const CONTENT_CONCURRENCY = 8;
@@ -1291,6 +1295,7 @@ export class ContextBuilderPanel {
   private async rescan(): Promise<boolean> {
     this.cacheStamp += 1;
     this.textCache.clear();
+    this.pathStamp.clear();
     try {
       if (this.composite !== undefined) {
         const scanned = await this.composite.scanCompositeTree({
@@ -1357,7 +1362,6 @@ export class ContextBuilderPanel {
     if (this.composite !== undefined) {
       invalidateRelatedFilesCache(this.workspaceCacheKey(), relative);
     }
-    this.invalidateText(relative);
     if (
       this.config.respectGitignore &&
       isNoisyWatchPath(relative) &&
@@ -1366,8 +1370,10 @@ export class ContextBuilderPanel {
         (file) => file.workspaceRelPath === relative,
       )
     ) {
+      this.textCache.delete(relative);
       return;
     }
+    this.invalidateText(relative);
     this.pending[kind].add(relative);
     if (this.flushTimer !== undefined) {
       clearTimeout(this.flushTimer);
@@ -1381,23 +1387,35 @@ export class ContextBuilderPanel {
   private async anyCreatedDirectory(
     paths: readonly string[],
   ): Promise<boolean> {
-    for (const workspaceRelPath of paths) {
-      let uri: vscode.Uri;
-      try {
-        uri = this.access.toUri(workspaceRelPath);
-      } catch {
-        return true;
-      }
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        if ((stat.type & vscode.FileType.Directory) !== 0) {
-          return true;
-        }
-      } catch {
-        return true;
-      }
+    if (paths.length === 0) {
+      return false;
     }
-    return false;
+    let found = false;
+    await mapConcurrent(
+      paths,
+      CONTENT_CONCURRENCY,
+      async (workspaceRelPath) => {
+        if (found) {
+          return;
+        }
+        let uri: vscode.Uri;
+        try {
+          uri = this.access.toUri(workspaceRelPath);
+        } catch {
+          found = true;
+          return;
+        }
+        try {
+          const stat = await vscode.workspace.fs.stat(uri);
+          if ((stat.type & vscode.FileType.Directory) !== 0) {
+            found = true;
+          }
+        } catch {
+          found = true;
+        }
+      },
+    );
+    return found;
   }
 
   private flushChanges(): void {
@@ -1747,11 +1765,14 @@ export class ContextBuilderPanel {
   }
 
   private invalidateText(workspaceRelPath: string): void {
+    const wasCached = this.textCache.get(workspaceRelPath) !== undefined;
     this.textCache.delete(workspaceRelPath);
-    this.pathStamp.set(
-      workspaceRelPath,
-      (this.pathStamp.get(workspaceRelPath) ?? 0) + 1,
-    );
+    if (wasCached || this.readActive > 0) {
+      this.pathStamp.set(
+        workspaceRelPath,
+        (this.pathStamp.get(workspaceRelPath) ?? 0) + 1,
+      );
+    }
   }
 
   private async readSlices(
@@ -4201,22 +4222,6 @@ function isGitignorePath(workspaceRelPath: string): boolean {
     workspaceRelPath === '.gitignore' ||
     workspaceRelPath.endsWith('/.gitignore')
   );
-}
-
-const NOISY_WATCH_SEGMENTS = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  '.next',
-  'out',
-  'build',
-  'coverage',
-]);
-
-function isNoisyWatchPath(workspaceRelPath: string): boolean {
-  return workspaceRelPath
-    .split('/')
-    .some((segment) => NOISY_WATCH_SEGMENTS.has(segment));
 }
 
 function parentRelDirOf(workspaceRelPath: string): string {

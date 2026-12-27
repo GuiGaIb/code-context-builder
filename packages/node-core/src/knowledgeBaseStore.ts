@@ -26,12 +26,14 @@ import {
   resolveKbWorkspacePath,
   serializeKbEntry,
   serializeKbManifest,
+  shouldSkipKbManifestDir,
   toKbTargetPath,
   walkRootsForKbGlobs,
   type KbEntryDoc,
   type KbManifestDoc,
 } from '@ccb/core/knowledgeBase';
 import {
+  COMMON_SKIP_DIRS,
   comparePathSegments,
   fileBasename,
   isGitInternalPath,
@@ -46,27 +48,7 @@ import { workspaceRelativeFromAbsolute } from './nodeWorkspaceFs';
 
 export { matchesKbDiscoveryGlobs };
 
-export const KB_SKIP_DIRS = new Set([
-  '.git',
-  '.nx',
-  'node_modules',
-  '.next',
-  '.nuxt',
-  '.svelte-kit',
-  '.turbo',
-  '.parcel-cache',
-  '.cache',
-  'dist',
-  'out',
-  'out-tsc',
-  'build',
-  'coverage',
-  'target',
-  'venv',
-  '.venv',
-  '__pycache__',
-  'vendor',
-]);
+export const KB_SKIP_DIRS = COMMON_SKIP_DIRS;
 
 const KB_READ_CONCURRENCY = 8;
 const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -174,46 +156,48 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
       const startRoots = walkRootsForKbGlobs(globs);
       const found = new Set<string>();
       const visitedDirs = new Set<string>();
+      const queue: string[] = [...startRoots];
 
-      const walk = async (relDir: string): Promise<void> => {
-        if (visitedDirs.has(relDir)) {
-          return;
-        }
-        visitedDirs.add(relDir);
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            if (visitedDirs.has(relDir)) {
+              return;
+            }
+            visitedDirs.add(relDir);
 
-        const absDir = toAbsolute(relDir);
-        let dirents;
-        try {
-          dirents = await readdir(absDir, { withFileTypes: true });
-        } catch (error) {
-          if (isNotFoundError(error) || isNotDirError(error)) {
-            return;
-          }
-          throw error;
-        }
+            const absDir = toAbsolute(relDir);
+            let dirents;
+            try {
+              dirents = await readdir(absDir, { withFileTypes: true });
+            } catch (error) {
+              if (isNotFoundError(error) || isNotDirError(error)) {
+                return;
+              }
+              throw error;
+            }
 
-        if (relDir !== '' && matchers.some((match) => match(relDir))) {
-          const manifestAbs = path.join(absDir, KB_MANIFEST_FILENAME);
-          if (await isRegularFile(manifestAbs)) {
-            found.add(`${relDir}/${KB_MANIFEST_FILENAME}`);
-          }
-        }
+            if (relDir !== '' && matchers.some((match) => match(relDir))) {
+              const manifestAbs = path.join(absDir, KB_MANIFEST_FILENAME);
+              if (await isRegularFile(manifestAbs)) {
+                found.add(`${relDir}/${KB_MANIFEST_FILENAME}`);
+              }
+            }
 
-        for (const dirent of dirents) {
-          if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
-            continue;
-          }
-          if (KB_SKIP_DIRS.has(dirent.name)) {
-            continue;
-          }
-          const childRel =
-            relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
-          await walk(childRel);
-        }
-      };
-
-      for (const startRoot of startRoots) {
-        await walk(startRoot);
+            for (const dirent of dirents) {
+              if (dirent.isSymbolicLink() || !dirent.isDirectory()) {
+                continue;
+              }
+              const childRel =
+                relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
+              if (shouldSkipKbManifestDir(dirent.name, childRel, globs)) {
+                continue;
+              }
+              queue.push(childRel);
+            }
+          }),
+        );
       }
 
       return [...found].sort(comparePathSegments);
@@ -225,38 +209,45 @@ export function createNodeKbWorkspaceFs(absoluteRoot: string): KbWorkspaceFs {
         return [];
       }
       const found: string[] = [];
+      const queue: string[] = [cleanDir];
 
-      const walk = async (relDir: string): Promise<void> => {
-        let dirents;
-        try {
-          dirents = await readdir(toAbsolute(relDir), { withFileTypes: true });
-        } catch (error) {
-          if (isNotFoundError(error) || isNotDirError(error)) {
-            return;
-          }
-          throw error;
-        }
-
-        for (const dirent of dirents) {
-          if (dirent.isSymbolicLink()) {
-            continue;
-          }
-          const childRel =
-            relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
-          if (dirent.isDirectory()) {
-            if (KB_SKIP_DIRS.has(dirent.name)) {
-              continue;
+      while (queue.length > 0) {
+        const batch = queue.splice(0, KB_READ_CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relDir) => {
+            let dirents;
+            try {
+              dirents = await readdir(toAbsolute(relDir), {
+                withFileTypes: true,
+              });
+            } catch (error) {
+              if (isNotFoundError(error) || isNotDirError(error)) {
+                return;
+              }
+              throw error;
             }
-            await walk(childRel);
-            continue;
-          }
-          if (dirent.isFile() && dirent.name.endsWith(KB_ENTRY_EXTENSION)) {
-            found.push(childRel);
-          }
-        }
-      };
 
-      await walk(cleanDir);
+            for (const dirent of dirents) {
+              if (dirent.isSymbolicLink()) {
+                continue;
+              }
+              const childRel =
+                relDir === '' ? dirent.name : `${relDir}/${dirent.name}`;
+              if (dirent.isDirectory()) {
+                if (KB_SKIP_DIRS.has(dirent.name)) {
+                  continue;
+                }
+                queue.push(childRel);
+                continue;
+              }
+              if (dirent.isFile() && dirent.name.endsWith(KB_ENTRY_EXTENSION)) {
+                found.push(childRel);
+              }
+            }
+          }),
+        );
+      }
+
       return found.sort(comparePathSegments);
     },
 

@@ -7,7 +7,7 @@ import {
 import { toWorkspaceRelative } from '@ccb/core/paths';
 import { getBuilderSession } from '@ccb/node-core/BuilderSession';
 import { subscribeCtxYamlChanges } from '../host/ctxYamlWatcher';
-import { detectLegacyCodeContextDirsForFolder } from '../host/ccbMigrationCommand';
+import { hasLegacyCodeContextDirsForFolder } from '../host/ccbMigrationCommand';
 import { readExtensionConfig } from '../host/extensionConfig';
 import { SHARED_PRESETS_PATH, type PresetStore } from '@ccb/core/presetStore';
 import {
@@ -264,13 +264,23 @@ export class PresetsTreeProvider
       folders.map(async (folder) => {
         const folderKey = workspaceFolderKey(folder.uri);
         const store = this.storeFor(folder);
-        const [loaded, hasLegacyJson, snapshots, legacyDirs] =
-          await Promise.all([
-            store.load(),
-            hasLegacyJsonPresetsFile(folder),
-            scanSnapshotsWithLegacyFallback(folder, snapshotsDir),
-            detectLegacyCodeContextDirsForFolder(folder),
-          ]);
+        const [loaded, hasLegacyJson, snapshots] = await Promise.all([
+          store.load(),
+          hasLegacyJsonPresetsFile(folder),
+          scanSnapshotsWithLegacyFallback(folder, snapshotsDir),
+        ]);
+        const hasLegacyFromLoaded =
+          loaded.presets.some(
+            (preset) =>
+              preset.scope === 'shared' &&
+              preset.filePath?.startsWith(`${LEGACY_PRESETS_DIRECTORY}/`) ===
+                true,
+          ) ||
+          snapshots.some((snapshot) =>
+            snapshot.workspaceRelPath.startsWith(
+              `${LEGACY_SNAPSHOTS_DIRECTORY}/`,
+            ),
+          );
         return {
           folderKey,
           folderName: folder.name,
@@ -278,8 +288,9 @@ export class PresetsTreeProvider
           presetsMalformed: loaded.malformed,
           snapshots,
           hasLegacyJson,
-          hasLegacyCodeContextDir:
-            legacyDirs.hasLegacyPresets || legacyDirs.hasLegacySnapshots,
+          hasLegacyCodeContextDir: hasLegacyFromLoaded
+            ? true
+            : await hasLegacyCodeContextDirsForFolder(folder),
         };
       }),
     );

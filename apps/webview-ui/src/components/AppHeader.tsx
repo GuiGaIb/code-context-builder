@@ -141,11 +141,15 @@ export function AppHeader(props: AppHeaderProps) {
   const localPresets = props.presets.filter(
     (preset) => preset.scope === 'local',
   );
-  const duplicateSharedNames = new Set(
-    sharedPresets
-      .map((preset) => preset.name)
-      .filter((name, index, names) => names.indexOf(name) !== index),
-  );
+  const seenSharedNames = new Set<string>();
+  const duplicateSharedNames = new Set<string>();
+  for (const preset of sharedPresets) {
+    if (seenSharedNames.has(preset.name)) {
+      duplicateSharedNames.add(preset.name);
+    } else {
+      seenSharedNames.add(preset.name);
+    }
+  }
   const taskBody =
     props.taskTemplateId === 'none'
       ? ''

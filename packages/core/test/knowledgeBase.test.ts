@@ -19,6 +19,7 @@ import {
   resolveKbWorkspacePath,
   serializeKbEntry,
   serializeKbManifest,
+  shouldSkipKbManifestDir,
   toKbTargetPath,
   walkRootsForKbGlobs,
 } from '../src/knowledgeBase';
@@ -355,5 +356,41 @@ describe('isKbTargetSensitive', () => {
         sensitiveFiles,
       ),
     ).toBe(true);
+  });
+});
+
+describe('shouldSkipKbManifestDir', () => {
+  it('skips cache dirs and non-KB .ccb siblings under default globs', () => {
+    const defaults = [...DEFAULT_KB_GLOBS];
+    expect(shouldSkipKbManifestDir('.nx', '.nx', defaults)).toBe(true);
+    expect(
+      shouldSkipKbManifestDir('out-tsc', 'apps/web/out-tsc', defaults),
+    ).toBe(true);
+    expect(shouldSkipKbManifestDir('.turbo', '.turbo', defaults)).toBe(true);
+    expect(
+      shouldSkipKbManifestDir('node_modules', 'node_modules', defaults),
+    ).toBe(true);
+    expect(shouldSkipKbManifestDir('presets', '.ccb/presets', defaults)).toBe(
+      true,
+    );
+    expect(
+      shouldSkipKbManifestDir('snapshots', '.ccb/snapshots', defaults),
+    ).toBe(true);
+    expect(
+      shouldSkipKbManifestDir('presets', 'apps/web/.ccb/presets', defaults),
+    ).toBe(true);
+  });
+
+  it('does not skip Knowledge Base directories or custom snapshot globs', () => {
+    const defaults = [...DEFAULT_KB_GLOBS];
+    expect(shouldSkipKbManifestDir('kb', '.ccb/kb', defaults)).toBe(false);
+    expect(shouldSkipKbManifestDir('kb', 'apps/web/.ccb/kb', defaults)).toBe(
+      false,
+    );
+    expect(
+      shouldSkipKbManifestDir('snapshots', '.ccb/snapshots', [
+        '.ccb/snapshots/*',
+      ]),
+    ).toBe(false);
   });
 });

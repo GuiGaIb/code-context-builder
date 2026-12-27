@@ -653,6 +653,66 @@ describe('knowledgeBaseStore', () => {
     expect(entry?.status).toBe('stale');
     expect(readPaths).not.toContain('.env.production');
   });
+
+  it('discovers nested KBs and deep entries while pruning skip dirs and .ccb/snapshots', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(
+      root,
+      'apps/api/.ccb/kb/auth/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Auth\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      'apps/api/.ccb/kb/auth/src/a/b/c/service.ts.kb.md',
+      '---\nschemaVersion: 1\ntargetPath: src/a/b/c/service.ts\n---\n\n- **Role:** Nested service.\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      '.nx/cache/.ccb/kb/hidden/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Hidden Nx\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      'out-tsc/.ccb/kb/hidden/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Hidden Out Tsc\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      '.ccb/snapshots/history/.ccb/kb/hidden/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Hidden Snapshot\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      '.ccb/presets/decoy/.ccb/kb/hidden/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Hidden Preset\n',
+    );
+    await writeWorkspaceFile(
+      root,
+      'apps/api/.ccb/kb/auth/.nx/ignored.ts.kb.md',
+      '---\nschemaVersion: 1\ntargetPath: ignored.ts\n---\n\n- **Role:** Skip.\n',
+    );
+
+    const fs = createNodeKbWorkspaceFs(root);
+    await expect(
+      fs.listManifestPaths(['.ccb/kb/*', '**/.ccb/kb/*']),
+    ).resolves.toEqual(['apps/api/.ccb/kb/auth/manifest.kb.yaml']);
+    await expect(fs.listEntryPaths('apps/api/.ccb/kb/auth')).resolves.toEqual([
+      'apps/api/.ccb/kb/auth/src/a/b/c/service.ts.kb.md',
+    ]);
+  });
+
+  it('walks .ccb/snapshots when a custom KB glob explicitly targets that directory', async () => {
+    const root = await makeTempWorkspace();
+    await writeWorkspaceFile(
+      root,
+      '.ccb/snapshots/custom/manifest.kb.yaml',
+      'schemaVersion: 1\nname: Snapshot Kb\n',
+    );
+    const fs = createNodeKbWorkspaceFs(root);
+    await expect(fs.listManifestPaths(['.ccb/snapshots/*'])).resolves.toEqual([
+      '.ccb/snapshots/custom/manifest.kb.yaml',
+    ]);
+  });
 });
 
 async function viWaitFor(
