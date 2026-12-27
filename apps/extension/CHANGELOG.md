@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.6.1] - 2026-12-27
+
+### Security
+
+- Line-preserving multi-line secret redaction across partial line ranges (`mode: 'ranges'`), including files above `fileHardLimitKB`.
+- Inline secret redaction on split `part-0-index` exports and crystallized snapshots.
+- Sensitive-file target read/hash skip during Knowledge Base discovery.
+- Unified `All Workspaces (N)` egress audit labels across Save, Batch Export, and Crystallize.
+
+### Fixed
+
+- Coalesced concurrent `KnowledgeBaseStore.discover()` calls with generation-guarded invalidation (`invalidationSeq`) so simultaneous Sidebar/Panel refreshes never return stale `[Fresh]` badges or drop mid-flight edits.
+- Aligned `KnowledgeBaseModal` and `reducer` around `isKbTargetSensitive` (supporting manual `Sensitive` opt-outs and protecting unselected sensitive entries).
+- Fixed `.kb.md` command resolution under custom `knowledgeBases.globs` directories and added MCP `upsert_knowledge_base` out-of-glob discovery warnings.
+- Added Grok Build desktop host detection to `isCursorHost` and upgraded headless MCP `find_related_files` with `tsconfig` path-alias and `imported-by` caller support.
+
+### Performance
+
+- Expanded noisy file-watcher pruning (`.nx`, `out-tsc`, `.turbo`, virtualenvs, build caches) to prevent spurious workspace rescans during builds and fixed unbounded `pathStamp` growth in long sessions.
+- Compacted Web Worker document fingerprints with fast prose digests.
+- Short-circuited `.code-context/` legacy Sidebar checks.
+- Parallelized Knowledge Base directory traversal while pruning `.ccb/presets` and `.ccb/snapshots`.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

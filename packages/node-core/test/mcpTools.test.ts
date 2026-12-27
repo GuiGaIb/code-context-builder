@@ -13,6 +13,8 @@ import {
   type KnowledgeBaseStore,
 } from '../src/knowledgeBaseStore';
 import { computeRangeAnchor } from '@ccb/core/rangeDrift';
+import { invalidateRelatedFilesCache } from '@ccb/core/reverseImportIndex';
+import { clearWorkspaceAliasCache } from '@ccb/core/tsconfigAliases';
 import {
   splitSnapshotFolderRelPath,
   splitSnapshotIndexFileName,
@@ -243,6 +245,8 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  clearWorkspaceAliasCache('headless:demo');
+  invalidateRelatedFilesCache('headless:demo');
   state.workspaces = [];
   state.active = undefined;
   state.reveals = [];
@@ -2061,6 +2065,63 @@ describe('split presets and crystallize_context_snapshot', () => {
       harness.access.reads.filter(
         (read) => read.path === '.env' || read.path === 'assets/logo.png',
       ),
+    ).toEqual([]);
+  });
+
+  it('resolves tsconfig path aliases and imported-by callers in the headless fallback', async () => {
+    const harness = await openFolder(
+      'demo',
+      {
+        'tsconfig.json': `{
+          "compilerOptions": {
+            "baseUrl": ".",
+            "paths": { "@/*": ["src/*"] }
+          }
+        }`,
+        'src/app.ts': "import { helper } from '@/helper';\n",
+        'src/helper.ts': 'export const helper = 1;\n',
+        'src/caller.ts': "import { helper } from '@/helper';\n",
+        'src/secret.ts':
+          "import { helper } from '@/helper';\nexport const token = 1;\n",
+      },
+      {
+        config: {
+          sensitiveFiles: {
+            ...DEFAULT_CONFIG.sensitiveFiles,
+            '**/secret.ts': 'Secret source omitted.',
+          },
+        },
+        forbidden: {
+          'src/secret.ts': ['fileSize', 'readFileSample', 'readFileBytes'],
+        },
+      },
+    );
+    use(harness);
+
+    const related = await callTool('find_related_files', {
+      path: 'src/helper.ts',
+    });
+    expect(related.isError).toBe(false);
+    expect(related.json).toEqual({
+      sourcePath: 'src/helper.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/app.ts', relationship: 'imported-by' },
+        { workspaceRelPath: 'src/caller.ts', relationship: 'imported-by' },
+      ],
+    });
+
+    const fromApp = await callTool('find_related_files', {
+      path: 'src/app.ts',
+    });
+    expect(fromApp.isError).toBe(false);
+    expect(fromApp.json).toEqual({
+      sourcePath: 'src/app.ts',
+      relatedFiles: [
+        { workspaceRelPath: 'src/helper.ts', relationship: 'imports' },
+      ],
+    });
+    expect(
+      harness.access.reads.filter((read) => read.path === 'src/secret.ts'),
     ).toEqual([]);
   });
 });

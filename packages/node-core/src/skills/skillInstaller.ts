@@ -29,7 +29,8 @@ export function isCursorHost(env: {
   if (env.hasCursorMcpApi === true) {
     return true;
   }
-  return (env.appName ?? '').toLowerCase().includes('cursor');
+  const lower = (env.appName ?? '').toLowerCase();
+  return lower.includes('cursor') || lower.includes('grok');
 }
 
 export function createNodeSkillFs(): SkillFs {

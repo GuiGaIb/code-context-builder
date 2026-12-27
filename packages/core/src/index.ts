@@ -3,6 +3,7 @@ export * from './ccbDirectoryMigration';
 export * from './codePeek';
 export * from './concurrency';
 export * from './config';
+export * from './contextPolicy';
 export * from './editorSelection';
 export * from './fileInspector';
 export * from './format';

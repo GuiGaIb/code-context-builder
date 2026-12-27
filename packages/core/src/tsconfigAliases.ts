@@ -1,5 +1,12 @@
+import {
+  BINARY_SAMPLE_BYTES,
+  isBinary,
+  normalizeLineEndings,
+} from './fileInspector';
 import { isRecord } from './guards';
-import { normalizeRelativePath } from './paths';
+import { fileDirname, normalizeRelativePath } from './paths';
+import { findWorkspaceNode } from './selection';
+import type { WorkspaceNode } from './workspaceNode';
 
 export interface PathAliasTarget {
   /** POSIX workspace-relative prefix before wildcard (e.g. 'src/' or 'packages/web/src/index.ts'). */
@@ -445,4 +452,252 @@ function joinWorkspacePosix(baseDir: string, rel: string): string | undefined {
     segments.push(part);
   }
   return segments.join('/');
+}
+
+const MAX_TSCONFIG_BYTES = 128 * 1024;
+const CONFIG_FALLBACK_NAMES = ['tsconfig.app.json', 'jsconfig.json'] as const;
+const ALIAS_CONFIG_PRIORITY = [
+  'tsconfig.json',
+  'tsconfig.app.json',
+  'jsconfig.json',
+] as const;
+
+const aliasMemo = new Map<string, PathAliasRule[]>();
+
+/** Bounded workspace reads used to compile tsconfig/jsconfig path aliases. */
+export interface AliasWorkspaceReader {
+  fileSize(workspaceRelPath: string): Promise<number>;
+  readFileBytes(workspaceRelPath: string): Promise<Uint8Array>;
+}
+
+/**
+ * Read a workspace file as UTF-8 text when it is within `maxBytes` and not binary.
+ * Uses `TextDecoder` so `@ccb/core` stays free of Node `Buffer`.
+ */
+export async function readBoundedUtf8Text(
+  reader: AliasWorkspaceReader,
+  relPath: string,
+  maxBytes: number,
+): Promise<string | undefined> {
+  try {
+    const size = await reader.fileSize(relPath);
+    if (size > maxBytes) {
+      return undefined;
+    }
+    const bytes = await reader.readFileBytes(relPath);
+    if (
+      isBinary(
+        relPath,
+        bytes.subarray(0, Math.min(bytes.byteLength, BINARY_SAMPLE_BYTES)),
+      )
+    ) {
+      return undefined;
+    }
+    return normalizeLineEndings(decodeUtf8(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Path-alias rules that apply to `sourceRelPath`.
+ * Walks ancestor directories and prefers `tsconfig.json`, then `tsconfig.app.json`, then `jsconfig.json`.
+ */
+export async function aliasRulesForSource(
+  cacheKey: string,
+  tree: WorkspaceNode,
+  reader: AliasWorkspaceReader,
+  sourceRelPath: string,
+): Promise<PathAliasRule[]> {
+  for (const dir of ancestorDirs(sourceRelPath)) {
+    const tsconfig = joinRel(dir, 'tsconfig.json');
+    if (treeHasFile(tree, tsconfig)) {
+      const rules = await memoizedAliasRules(cacheKey, tree, reader, tsconfig);
+      if (rules.length > 0) {
+        return rules;
+      }
+    }
+    for (const name of CONFIG_FALLBACK_NAMES) {
+      const relPath = joinRel(dir, name);
+      if (!treeHasFile(tree, relPath)) {
+        continue;
+      }
+      const rules = await memoizedAliasRules(cacheKey, tree, reader, relPath);
+      if (rules.length > 0) {
+        return rules;
+      }
+    }
+  }
+  return [];
+}
+
+/**
+ * One scope per directory that has a tsconfig or jsconfig with `paths`.
+ * Preference matches runtime lookup: `tsconfig.json`, then `tsconfig.app.json`, then `jsconfig.json`.
+ */
+export async function collectWorkspaceAliasScopes(
+  cacheKey: string,
+  tree: WorkspaceNode,
+  reader: AliasWorkspaceReader,
+): Promise<PathAliasScope[]> {
+  const byDir = new Map<string, string[]>();
+  const walk = (node: WorkspaceNode): void => {
+    if (node.ignored || node.name === '.git') {
+      return;
+    }
+    if (node.kind === 'file') {
+      if ((ALIAS_CONFIG_PRIORITY as readonly string[]).includes(node.name)) {
+        const dir = fileDirname(node.workspaceRelPath);
+        const list = byDir.get(dir);
+        if (list !== undefined) {
+          list.push(node.workspaceRelPath);
+        } else {
+          byDir.set(dir, [node.workspaceRelPath]);
+        }
+      }
+      return;
+    }
+    for (const child of node.children ?? []) {
+      walk(child);
+    }
+  };
+  walk(tree);
+  const scopes: PathAliasScope[] = [];
+  for (const [directory, files] of byDir) {
+    const ordered = [...files].sort(
+      (left, right) =>
+        aliasConfigRank(baseName(left)) - aliasConfigRank(baseName(right)),
+    );
+    for (const file of ordered) {
+      const rules = await memoizedAliasRules(cacheKey, tree, reader, file);
+      if (rules.length > 0) {
+        scopes.push({ directory, rules: [...rules] });
+        break;
+      }
+    }
+  }
+  scopes.sort((left, right) => left.directory.localeCompare(right.directory));
+  return scopes;
+}
+
+/** Drop memoized alias rules for one workspace cache key. */
+export function clearWorkspaceAliasCache(cacheKey: string): void {
+  const prefix = `${cacheKey}\0`;
+  for (const key of aliasMemo.keys()) {
+    if (key.startsWith(prefix)) {
+      aliasMemo.delete(key);
+    }
+  }
+}
+
+function aliasConfigRank(name: string): number {
+  const index = ALIAS_CONFIG_PRIORITY.indexOf(
+    name as (typeof ALIAS_CONFIG_PRIORITY)[number],
+  );
+  return index === -1 ? ALIAS_CONFIG_PRIORITY.length : index;
+}
+
+function baseName(relPath: string): string {
+  const slash = relPath.lastIndexOf('/');
+  return slash === -1 ? relPath : relPath.slice(slash + 1);
+}
+
+async function memoizedAliasRules(
+  cacheKey: string,
+  tree: WorkspaceNode,
+  reader: AliasWorkspaceReader,
+  configRelPath: string,
+): Promise<PathAliasRule[]> {
+  const key = `${cacheKey}\0${configRelPath}`;
+  const cached = aliasMemo.get(key);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const rules = await compileConfigFile(tree, reader, configRelPath);
+  aliasMemo.set(key, rules);
+  return rules;
+}
+
+async function compileConfigFile(
+  tree: WorkspaceNode,
+  reader: AliasWorkspaceReader,
+  configRelPath: string,
+): Promise<PathAliasRule[]> {
+  const text = await readBoundedUtf8Text(
+    reader,
+    configRelPath,
+    MAX_TSCONFIG_BYTES,
+  );
+  if (text === undefined) {
+    return [];
+  }
+  const raw = parseTsconfigRaw(text);
+  if (raw === undefined) {
+    return [];
+  }
+  let parent: ParsedTsconfigRaw | undefined;
+  let parentDirectory = '';
+  if (raw.extendsPath !== undefined) {
+    const parentRel = resolveExtendsPath(
+      fileDirname(configRelPath),
+      raw.extendsPath,
+    );
+    if (parentRel !== undefined && treeHasFile(tree, parentRel)) {
+      const parentText = await readBoundedUtf8Text(
+        reader,
+        parentRel,
+        MAX_TSCONFIG_BYTES,
+      );
+      const parsedParent =
+        parentText === undefined ? undefined : parseTsconfigRaw(parentText);
+      if (parsedParent !== undefined) {
+        parent = parsedParent;
+        parentDirectory = fileDirname(parentRel);
+      }
+    }
+  }
+  return compileTsconfigAliases(
+    raw,
+    fileDirname(configRelPath),
+    parent,
+    parentDirectory,
+  );
+}
+
+function ancestorDirs(sourceRelPath: string): string[] {
+  const dirs: string[] = [];
+  let dir = fileDirname(sourceRelPath);
+  for (;;) {
+    dirs.push(dir);
+    if (dir === '') {
+      break;
+    }
+    const slash = dir.lastIndexOf('/');
+    dir = slash === -1 ? '' : dir.slice(0, slash);
+  }
+  return dirs;
+}
+
+function joinRel(dir: string, name: string): string {
+  return dir === '' ? name : `${dir}/${name}`;
+}
+
+function treeHasFile(tree: WorkspaceNode, relPath: string): boolean {
+  const node = findWorkspaceNode(tree, relPath);
+  return node !== undefined && node.kind === 'file';
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  const HostTextDecoder = (
+    globalThis as {
+      TextDecoder?: new (
+        label?: string,
+        options?: { fatal?: boolean },
+      ) => { decode(input?: Uint8Array): string };
+    }
+  ).TextDecoder;
+  if (HostTextDecoder === undefined) {
+    return '';
+  }
+  return new HostTextDecoder('utf-8', { fatal: false }).decode(bytes);
 }

@@ -23,7 +23,7 @@ import { presetSlug } from '@ccb/core/yamlPreset';
 import { MULTI_ROOT_SCOPE_ID } from '@ccb/core/multiRootPaths';
 import {
   mergeRelatedCandidates,
-  scanRelativeImports,
+  scanImports,
   type RelatedFileCandidate,
 } from '@ccb/core/importScanner';
 import {
@@ -47,6 +47,15 @@ import {
   toWorkspaceRelative,
 } from '@ccb/core/paths';
 import { expandSelection, findWorkspaceNode } from '@ccb/core/selection';
+import {
+  findReverseImporters,
+  MAX_INDEXED_FILE_BYTES,
+  type ReverseImportSource,
+} from '@ccb/core/reverseImportIndex';
+import {
+  aliasRulesForSource,
+  readBoundedUtf8Text,
+} from '@ccb/core/tsconfigAliases';
 import { isInsideCustomRoot } from '@ccb/core/visibleTree';
 import type { BuilderSession } from '../BuilderSession';
 import { MCP_HTTP_SERVER_VERSION } from './ideRegistration';
@@ -1162,18 +1171,48 @@ async function findRelatedFilesTool(
     } catch {
       text = '';
     }
-    const imports = scanRelativeImports(
+    const cacheKey = `headless:${resolved.workspace.name}`;
+    const aliasRules = await aliasRulesForSource(
+      cacheKey,
+      session.tree,
+      session.access,
+      node.workspaceRelPath,
+    );
+    const imports = scanImports(
       session.tree,
       node.workspaceRelPath,
       text,
-    ).map((path) => ({
-      workspaceRelPath: path,
-      relationship: 'imports' as const,
-    }));
+      aliasRules,
+    );
+    const reverseSource: ReverseImportSource = {
+      tree: session.tree,
+      readText: (relPath) =>
+        readBoundedUtf8Text(session.access, relPath, MAX_INDEXED_FILE_BYTES),
+      fileByteLength: async (relPath) => {
+        try {
+          return await session.access.fileSize(relPath);
+        } catch {
+          return undefined;
+        }
+      },
+      aliasRulesForFile: (relPath) =>
+        aliasRulesForSource(cacheKey, session.tree, session.access, relPath),
+      acceptFile: (relPath) =>
+        matchSensitiveFile(
+          relPath,
+          session.config.sensitiveFiles,
+          session.access.innerRelPath?.(relPath),
+        ) === undefined && !isBinaryPath(relPath),
+    };
+    const importedBy = await findReverseImporters(
+      cacheKey,
+      reverseSource,
+      node.workspaceRelPath,
+    );
     candidates = mergeRelatedCandidates(
       session.tree,
       node.workspaceRelPath,
-      imports,
+      [...imports, ...importedBy],
       customRoot,
     );
   }
